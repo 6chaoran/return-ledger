@@ -204,7 +204,7 @@ struct SnapshotEditor: View {
         let date = existing?.date ?? Date().ledgerMinute
         _date = State(initialValue: date)
         let previous = existing ?? portfolio.orderedSnapshots.last
-        var rows = previous?.positions.map { position in
+        var rows: [PositionDraft] = previous?.positions.map { position in
             let platform = position.platform.platformKey
             let subtotals = platform == "okx" ? position.subtotals : nil
             return PositionDraft(id: position.id, platform: platform,
