@@ -1,6 +1,8 @@
 import Foundation
 
 struct SheetImport {
+    private static let maximumFileSize = 5_000_000
+
     struct Issue: Identifiable {
         var id: Int { row }
         let row: Int
@@ -49,6 +51,7 @@ struct SheetImport {
         case brokenQuote
         case noTransactions
         case fileTooLarge
+        case invalidEncoding
 
         var errorDescription: String? {
             switch self {
@@ -56,6 +59,7 @@ struct SheetImport {
             case .brokenQuote: "A quoted cell is incomplete. Check the CSV or copy the cells again."
             case .noTransactions: "No transaction rows were found."
             case .fileTooLarge: "Import up to 5 MB at a time."
+            case .invalidEncoding: "Export the spreadsheet as a UTF-8 CSV and choose it again."
             }
         }
     }
@@ -85,8 +89,17 @@ struct SheetImport {
         }
     }
 
+    static func readFile(_ file: URL) throws -> String {
+        let handle = try FileHandle(forReadingFrom: file)
+        defer { try? handle.close() }
+        let data = try handle.read(upToCount: maximumFileSize + 1) ?? Data()
+        guard data.count <= maximumFileSize else { throw InputError.fileTooLarge }
+        guard let text = String(data: data, encoding: .utf8) else { throw InputError.invalidEncoding }
+        return text
+    }
+
     static func parse(_ input: String, excluding imported: Set<String> = [], now: Date = .now) throws -> Preview {
-        guard input.utf8.count <= 5_000_000 else { throw InputError.fileTooLarge }
+        guard input.utf8.count <= maximumFileSize else { throw InputError.fileTooLarge }
         let text = input.hasPrefix("\u{feff}") ? String(input.dropFirst()) : input
         // A tab inside a quoted CSV header cell is not a column separator.
         let tabHeader = try? cells(in: text, delimiter: "\t", headerOnly: true).first(where: isNonblank)

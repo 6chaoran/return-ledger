@@ -5,8 +5,8 @@ import UniformTypeIdentifiers
 struct SettingsScreen: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var store: PortfolioStore
-    @State private var filesAction: PortfolioPicker.Action?
-    @State private var picked: (URL, PortfolioPicker.Action)?
+    @State private var filesAction: PortfolioFileAction?
+    @State private var picked: (URL, PortfolioFileAction)?
     @State private var temporaryExport: URL?
     @State private var confirmCloudPortfolio: CloudLocation?
     @State private var confirmReset = false
@@ -37,7 +37,7 @@ struct SettingsScreen: View {
             }
             .modifier(AddPlatformPrompt())
             .sheet(item: $filesAction, onDismiss: finishPicking) { action in
-                PortfolioPicker(action: action) { url in
+                DocumentPicker(makePicker: action.makePicker) { url in
                     if let url { picked = (url, action) }
                     filesAction = nil
                 }
@@ -130,36 +130,39 @@ struct SettingsScreen: View {
     }
 }
 
-private struct PortfolioPicker: UIViewControllerRepresentable {
-    enum Action: Identifiable {
-        case open
-        case folder
-        case export(URL)
+private enum PortfolioFileAction: Identifiable {
+    case open
+    case folder
+    case export(URL)
 
-        var id: String {
-            switch self {
-            case .open: "open"
-            case .folder: "folder"
-            case .export: "export"
-            }
+    var id: String {
+        switch self {
+        case .open: "open"
+        case .folder: "folder"
+        case .export: "export"
         }
     }
 
-    let action: Action
+    func makePicker() -> UIDocumentPickerViewController {
+        switch self {
+        case .open:
+            UIDocumentPickerViewController(forOpeningContentTypes: [.json], asCopy: false)
+        case .folder:
+            UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
+        case .export(let file):
+            UIDocumentPickerViewController(forExporting: [file], asCopy: false)
+        }
+    }
+}
+
+struct DocumentPicker: UIViewControllerRepresentable {
+    let makePicker: () -> UIDocumentPickerViewController
     let onPick: (URL?) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(onPick: onPick) }
 
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
-        let picker: UIDocumentPickerViewController
-        switch action {
-        case .open:
-            picker = UIDocumentPickerViewController(forOpeningContentTypes: [.json], asCopy: false)
-        case .folder:
-            picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
-        case .export(let file):
-            picker = UIDocumentPickerViewController(forExporting: [file], asCopy: false)
-        }
+        let picker = makePicker()
         picker.delegate = context.coordinator
         return picker
     }

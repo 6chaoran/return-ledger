@@ -1,10 +1,13 @@
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 struct SheetImportScreen: View {
     @EnvironmentObject private var store: PortfolioStore
     @State private var input = ""
     @State private var chooseFile = false
+    @State private var pickedFile: URL?
+    @State private var fileName: String?
     @State private var job: Task<Void, Never>?
     @State private var preview: ImportPreview?
     @State private var status: String?
@@ -20,25 +23,24 @@ struct SheetImportScreen: View {
         Form {
             Section {
                 Button("Choose CSV file", systemImage: "doc") { chooseFile = true }
-                TextEditor(text: $input)
-                    .font(.system(.footnote, design: .monospaced))
-                    .frame(minHeight: 82, maxHeight: 150)
-                    .autocorrectionDisabled()
-                    .accessibilityLabel("Paste spreadsheet cells")
-                Button("Preview pasted data", action: prepare)
-                    .disabled(input.trimmed.isEmpty || job != nil)
+                    .disabled(job != nil)
+                if let fileName {
+                    LabeledContent("Selected file", value: fileName)
+                }
+                if job != nil {
+                    ProgressView("Preparing transactions")
+                }
+                if let inputError {
+                    Label(inputError, systemImage: "exclamationmark.circle")
+                        .foregroundStyle(Theme.negative)
+                }
+                if let status {
+                    Label(status, systemImage: "checkmark.circle")
+                }
             } header: {
                 Text("Transaction sheet")
             } footer: {
-                Text("Choose the Transaction tab in Google Sheets and download it as a CSV, or copy the cells including the header and paste them above. Date, Invest, SGD in and USD are supported. Negative amounts, SGD out, or a Type column identify withdrawals.")
-            }
-
-            if job != nil {
-                Section { ProgressView("Preparing transactions") }
-            }
-
-            if let status {
-                Section { Label(status, systemImage: "checkmark.circle") }
+                Text("Review the preview, then tap Import transactions to save the rows to your ledger.")
             }
 
             if let preview {
@@ -83,44 +85,54 @@ struct SheetImportScreen: View {
                     }
                 }
             }
+
+            Section("Paste spreadsheet cells") {
+                TextEditor(text: $input)
+                    .font(.system(.footnote, design: .monospaced))
+                    .frame(minHeight: 82, maxHeight: 150)
+                    .autocorrectionDisabled()
+                    .accessibilityLabel("Paste spreadsheet cells")
+                Button("Preview pasted data") { prepare() }
+                    .disabled(input.trimmed.isEmpty || job != nil)
+            }
         }
         .navigationTitle("Import from Google Sheets")
         .navigationBarTitleDisplayMode(.inline)
-        .fileImporter(isPresented: $chooseFile, allowedContentTypes: [.commaSeparatedText, .tabSeparatedText, .plainText]) { result in
-            do {
-                let file = try result.get()
-                let scoped = file.startAccessingSecurityScopedResource()
-                defer { if scoped { file.stopAccessingSecurityScopedResource() } }
-                let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize
-                if let size, size > 5_000_000 { throw SheetImport.InputError.fileTooLarge }
-                input = try String(contentsOf: file, encoding: .utf8)
-                prepare()
-            } catch {
-                inputError = error.localizedDescription
+        .sheet(isPresented: $chooseFile, onDismiss: finishPicking) {
+            DocumentPicker {
+                UIDocumentPickerViewController(
+                    forOpeningContentTypes: [.commaSeparatedText, .tabSeparatedText, .plainText],
+                    asCopy: true
+                )
+            } onPick: { url in
+                pickedFile = url
+                chooseFile = false
             }
-        }
-        .alert("Import transactions", isPresented: Binding(
-            get: { inputError != nil },
-            set: { if !$0 { inputError = nil } }
-        )) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(inputError ?? "")
         }
         .onDisappear { job?.cancel(); job = nil }
     }
 
-    private func prepare() {
+    private func finishPicking() {
+        guard let file = pickedFile else { return }
+        pickedFile = nil
+        prepare(file: file)
+    }
+
+    private func prepare(file: URL? = nil) {
         job?.cancel()
         preview = nil
         status = nil
+        inputError = nil
+        fileName = file?.lastPathComponent
         let text = input
         let imported = Set(store.data.flows.compactMap(\.sheetImportID))
         job = Task {
             do {
                 let parsed = try await Task.detached(priority: .userInitiated) {
-                    try SheetImport.parse(text, excluding: imported)
+                    let source = try file.map(SheetImport.readFile) ?? text
+                    return try SheetImport.parse(source, excluding: imported)
                 }.value
+                try Task.checkCancellation()
                 let days = Set(parsed.rows.filter(\.requiresReference).map(\.day))
                 let estimates = try await ExchangeRateService.shared.historicalEstimates(for: days)
                 try Task.checkCancellation()
