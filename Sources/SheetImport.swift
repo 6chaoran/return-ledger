@@ -52,7 +52,7 @@ struct SheetImport {
 
         var errorDescription: String? {
             switch self {
-            case .noHeader: "Include a header row with Date, Invest or Platform, and at least one currency column."
+            case .noHeader: "Include a header row with Date, Invest To (or Invest or Platform), and at least one currency column."
             case .brokenQuote: "A quoted cell is incomplete. Check the CSV or copy the cells again."
             case .noTransactions: "No transaction rows were found."
             case .fileTooLarge: "Import up to 5 MB at a time."
@@ -73,7 +73,7 @@ struct SheetImport {
             let headers = fields.map { $0.trimmed.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ") }
             func index(_ alternatives: String...) -> Int? { headers.firstIndex { alternatives.contains($0) } }
             guard let date = index("date", "transaction date"),
-                  let platform = index("invest", "platform", "broker") else { return nil }
+                  let platform = index("invest", "platform", "broker", "invest to") else { return nil }
             self.date = date
             self.platform = platform
             sgd = index("sgd in", "sgd", "sgd amount")
@@ -88,9 +88,11 @@ struct SheetImport {
     static func parse(_ input: String, excluding imported: Set<String> = [], now: Date = .now) throws -> Preview {
         guard input.utf8.count <= 5_000_000 else { throw InputError.fileTooLarge }
         let text = input.hasPrefix("\u{feff}") ? String(input.dropFirst()) : input
-        let header = text.split(whereSeparator: \.isNewline).first { !String($0).trimmed.isEmpty } ?? ""
-        let lines = try cells(in: text, delimiter: header.contains("\t") ? "\t" : ",")
-        guard let headerIndex = lines.firstIndex(where: { !$0.allSatisfy { $0.trimmed.isEmpty } }),
+        // A tab inside a quoted CSV header cell is not a column separator.
+        let tabHeader = try? cells(in: text, delimiter: "\t", headerOnly: true).first(where: isNonblank)
+        let delimiter: Character = tabHeader.flatMap(Columns.init) == nil ? "," : "\t"
+        let lines = try cells(in: text, delimiter: delimiter)
+        guard let headerIndex = lines.firstIndex(where: isNonblank),
               let columns = Columns(lines[headerIndex]) else { throw InputError.noHeader }
         var result = Preview()
         var occurrences: [String: Int] = [:]
@@ -194,7 +196,11 @@ struct SheetImport {
                        locale: Locale(identifier: "en_US_POSIX"))
     }
 
-    private static func cells(in text: String, delimiter: Character) throws -> [[String]] {
+    private static func isNonblank(_ row: [String]) -> Bool {
+        row.contains { !$0.trimmed.isEmpty }
+    }
+
+    private static func cells(in text: String, delimiter: Character, headerOnly: Bool = false) throws -> [[String]] {
         var lines: [[String]] = []
         var row: [String] = []
         var cell = ""
@@ -216,6 +222,7 @@ struct SheetImport {
                 cell = ""
                 if character.isNewline {
                     lines.append(row)
+                    if headerOnly && isNonblank(row) { return lines }
                     row = []
                 }
             } else {
