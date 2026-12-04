@@ -17,7 +17,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: 7e0172dbc37b5e663e2cb902dad2204819d7e42a
+          ref: 24052f5e0271c5cf2693b556e2f5a995b6be8de4
 
       - name: Select the iOS SDK
         run: |
