@@ -1,0 +1,11 @@
+.DS_Store
+/dist/
+/build/
+/DerivedData/
+*.ipa
+*.mobileprovision
+*.p12
+portfolio.json
+Return Ledger.json
+storage-location.json
+portfolio-before-icloud-*.json

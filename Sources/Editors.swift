@@ -1,0 +1,285 @@
+import SwiftUI
+
+private func inputString(_ decimal: Decimal) -> String {
+    decimal.formatted(.number.grouping(.never).precision(.fractionLength(0...16)))
+}
+
+func inputDecimal(_ input: String) -> Decimal? {
+    let text = input.trimmed
+    let separator = Locale.current.decimalSeparator ?? "."
+    var normalized = ""
+    var separatorUsed = false
+    var digitFound = false
+    for character in text {
+        if let digit = character.wholeNumberValue, digit < 10 {
+            normalized += String(digit)
+            digitFound = true
+        } else if !separatorUsed && (String(character) == separator || character == ".") {
+            normalized += "."
+            separatorUsed = true
+        } else if normalized.isEmpty && (character == "-" || character == "−") {
+            normalized += "-"
+        } else {
+            return nil
+        }
+    }
+    guard digitFound, normalized.count <= 28 else { return nil }
+    return Decimal(string: normalized, locale: Locale(identifier: "en_US_POSIX"))
+}
+
+private func balance(_ input: String) -> Decimal? {
+    guard let amount = inputDecimal(input),
+          (Decimal(-1_000_000_000_000)...Decimal(1_000_000_000_000)).contains(amount) else { return nil }
+    return amount
+}
+
+struct FlowEditor: View {
+    @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var store: PortfolioStore
+    @State private var validation: String?
+    @State private var date: Date
+    @State private var platform: String
+    @State private var kind: FlowKind
+    @State private var amount: String
+    @State private var currency: Currency
+    @State private var rates: EntryRates?
+    @State private var isInternal: Bool
+    @State private var afterAmount: String
+    @State private var afterCurrency: Currency
+    @State private var note: String
+
+    let portfolio: Portfolio
+    let existing: CashFlow?
+
+    init(portfolio: Portfolio, existing: CashFlow?) {
+        self.portfolio = portfolio
+        self.existing = existing
+        let date = existing?.date ?? Date().ledgerMinute
+        _date = State(initialValue: date)
+        _platform = State(initialValue: existing?.platform.platformKey ?? "")
+        _kind = State(initialValue: existing?.kind ?? .deposit)
+        _amount = State(initialValue: existing.map { inputString($0.money.amount) } ?? "")
+        _currency = State(initialValue: existing?.money.currency ?? portfolio.currency)
+        _rates = State(initialValue: existing.map { EntryRates(date: $0.date, rate: $0.rates) })
+        _isInternal = State(initialValue: existing?.isInternal ?? false)
+        _afterAmount = State(initialValue: existing?.valueAfterFlow.map { inputString($0.amount) } ?? "")
+        _afterCurrency = State(initialValue: existing?.valueAfterFlow?.currency ?? portfolio.currency)
+        _note = State(initialValue: existing?.note ?? "")
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Picker("Transaction type", selection: $kind) {
+                        ForEach(FlowKind.allCases) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    PlatformPicker(selection: $platform)
+                    TextField("Amount", text: $amount).keyboardType(.decimalPad)
+                    Picker("Currency", selection: $currency) { CurrencyChoices() }
+                    DatePicker("Date and time", selection: $date, in: ...Date())
+                } header: {
+                    Text("Transaction")
+                }
+
+                Section {
+                    Toggle("Internal transfer", isOn: $isInternal)
+                } footer: {
+                    Text("Use for money moved between your tracked platforms. Internal transfers appear in the ledger and are excluded from returns and cash flow totals.")
+                }
+
+                ExchangeRateSection(date: date, saved: existing.map { EntryRates(date: $0.date, rate: $0.rates) },
+                                    selected: $rates, fromSheet: existing?.reportedAmounts?.isEmpty == false)
+
+                if !isInternal {
+                    Section {
+                        TextField("Value after transaction (optional)", text: $afterAmount)
+                            .keyboardType(.decimalPad)
+                        if !afterAmount.trimmed.isEmpty {
+                            Picker("Valuation currency", selection: $afterCurrency) { CurrencyChoices() }
+                        }
+                    } header: {
+                        Text("Portfolio valuation")
+                    } footer: {
+                        Text("Enter the total value across all tracked platforms immediately after this transaction to improve the time-weighted return.")
+                    }
+                }
+
+                Section("Note") {
+                    TextField("Optional", text: $note, axis: .vertical)
+                        .lineLimit(2...4)
+                }
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .navigationTitle(existing == nil ? "New transaction" : "Edit transaction")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) { Button("Save", action: save).bold() }
+            }
+            .alert("Check transaction", isPresented: validationPresented) {
+                Button("OK", role: .cancel) { validation = nil }
+            } message: {
+                Text(validation ?? "")
+            }
+        }
+    }
+
+    private var validationPresented: Binding<Bool> {
+        Binding(get: { validation != nil }, set: { if !$0 { validation = nil } })
+    }
+
+    private func save() {
+        guard let platformName = store.data.platformName(for: platform) else {
+            validation = "Choose a platform for this transaction."
+            return
+        }
+        guard let amount = balance(amount), amount > 0 else {
+            validation = "Enter an amount greater than zero and no more than 1 trillion."
+            return
+        }
+        guard let rates, rates.applies(to: date) else {
+            validation = "Daily exchange rates are needed to save this entry."
+            return
+        }
+        var mark: Money?
+        if !isInternal, !afterAmount.trimmed.isEmpty {
+            guard let after = balance(afterAmount), after >= 0 else {
+                validation = "Enter a portfolio value between zero and 1 trillion."
+                return
+            }
+            mark = Money(amount: after, currency: afterCurrency)
+        }
+        var flow = CashFlow(
+            id: existing?.id ?? UUID(), date: date.ledgerMinute, platform: platformName,
+            kind: kind, money: Money(amount: amount, currency: currency), rates: rates.estimate.rates,
+            isInternal: isInternal, valueAfterFlow: mark, note: note.trimmed
+        )
+        flow.sheetImportID = existing?.sheetImportID
+        if let existing, existing.money == flow.money && existing.rates == flow.rates {
+            flow.reportedAmounts = existing.reportedAmounts
+        }
+        if store.save(flow, replacing: existing) { dismiss() }
+    }
+}
+
+private struct PositionDraft: Identifiable {
+    var id = UUID()
+    var platform = ""
+    var amount = ""
+    var currency: Currency
+}
+
+struct SnapshotEditor: View {
+    @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var store: PortfolioStore
+    @State private var validation: String?
+    @State private var date: Date
+    @State private var positions: [PositionDraft]
+    @State private var rates: EntryRates?
+
+    let portfolio: Portfolio
+    let existing: Snapshot?
+
+    init(portfolio: Portfolio, existing: Snapshot?) {
+        self.portfolio = portfolio
+        self.existing = existing
+        let date = existing?.date ?? Date().ledgerMinute
+        _date = State(initialValue: date)
+        let previous = existing ?? portfolio.orderedSnapshots.last
+        var rows = previous?.positions.map {
+            PositionDraft(id: $0.id, platform: $0.platform.platformKey,
+                          amount: inputString($0.money.amount), currency: $0.money.currency)
+        } ?? []
+        if existing == nil {
+            let used = Set(portfolio.flows.map { $0.platform.platformKey })
+            let represented = Set(rows.map(\.platform))
+            rows += portfolio.platforms.map(\.platformKey).filter { used.contains($0) && !represented.contains($0) }
+                .map { PositionDraft(platform: $0, currency: portfolio.currency) }
+        }
+        _positions = State(initialValue: rows.isEmpty ? [PositionDraft(currency: portfolio.currency)] : rows)
+        _rates = State(initialValue: existing.map { EntryRates(date: $0.date, rate: $0.rates) })
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    DatePicker("Date and time", selection: $date, in: ...Date())
+                }
+
+                ForEach($positions) { $position in
+                    Section {
+                        PlatformPicker(selection: $position.platform)
+                        TextField("Balance", text: $position.amount).keyboardType(.numbersAndPunctuation)
+                        Picker("Currency", selection: $position.currency) { CurrencyChoices() }
+                        if positions.count > 1 {
+                            let id = position.id
+                            Button("Remove balance", role: .destructive) { positions.removeAll { $0.id == id } }
+                        }
+                    } header: {
+                        Text(store.data.platformName(for: position.platform) ?? "Platform balance")
+                    }
+                }
+
+                Section {
+                    Button {
+                        positions.append(PositionDraft(currency: portfolio.currency))
+                    } label: {
+                        Label("Add balance", systemImage: "plus.circle")
+                    }
+                } footer: {
+                    Text("Review the balances as of this date. Add a row for each platform and currency you hold, including cash in the account.")
+                }
+
+                ExchangeRateSection(date: date, saved: existing.map { EntryRates(date: $0.date, rate: $0.rates) }, selected: $rates)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .navigationTitle(existing == nil ? "Take snapshot" : "Edit snapshot")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) { Button("Save", action: save).bold() }
+            }
+            .alert("Check snapshot", isPresented: Binding(
+                get: { validation != nil },
+                set: { if !$0 { validation = nil } }
+            )) {
+                Button("OK", role: .cancel) { validation = nil }
+            } message: {
+                Text(validation ?? "")
+            }
+        }
+    }
+
+    private func save() {
+        var values: [PlatformValue] = []
+        for row in positions {
+            guard let name = store.data.platformName(for: row.platform),
+                  let amount = balance(row.amount) else {
+                validation = "Enter a platform and a valid balance for each row. Use 0 for an empty account."
+                return
+            }
+            guard !values.contains(where: {
+                $0.platform.platformKey == row.platform && $0.money.currency == row.currency
+            }) else {
+                validation = "Combine balances for the same platform and currency into one row."
+                return
+            }
+            values.append(PlatformValue(id: row.id, platform: name, money: Money(amount: amount, currency: row.currency)))
+        }
+        guard let rates, rates.applies(to: date) else {
+            validation = "Daily exchange rates are needed to save this entry."
+            return
+        }
+        let snapshot = Snapshot(id: existing?.id ?? UUID(), date: date.ledgerMinute, positions: values, rates: rates.estimate.rates)
+        if store.save(snapshot, replacing: existing) { dismiss() }
+    }
+}
+
+private struct CurrencyChoices: View {
+    var body: some View {
+        ForEach(Currency.allCases) { Text($0.rawValue).tag($0) }
+    }
+}

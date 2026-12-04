@@ -1,0 +1,248 @@
+import SwiftUI
+import UIKit
+
+@main
+struct ReturnLedgerApp: App {
+    @StateObject private var store = PortfolioStore()
+
+    var body: some Scene {
+        WindowGroup {
+            PortfolioTabs()
+                .environmentObject(store)
+                .tint(Theme.accent)
+        }
+    }
+}
+
+private enum PortfolioTab: Hashable {
+    case overview, ledger, history
+}
+
+private enum EditorRoute: Identifiable {
+    case flow(CashFlow?)
+    case snapshot(Snapshot?)
+    case settings
+
+    var id: String {
+        switch self {
+        case .flow(let flow): "flow-\(flow?.id.uuidString ?? "new")"
+        case .snapshot(let snapshot): "snapshot-\(snapshot?.id.uuidString ?? "new")"
+        case .settings: "settings"
+        }
+    }
+}
+
+private struct PortfolioTabs: View {
+    @Environment(\.scenePhase) private var scenePhase
+    @EnvironmentObject private var store: PortfolioStore
+    @State private var tab = PortfolioTab.overview
+    @State private var editor: EditorRoute?
+
+    var body: some View {
+        TabView(selection: $tab) {
+            OverviewScreen(
+                addFlow: { editor = .flow(nil) },
+                addSnapshot: { editor = .snapshot(nil) },
+                showHistory: { tab = .history },
+                showSettings: { editor = .settings }
+            )
+            .tabItem { Label("Overview", systemImage: "chart.pie") }
+            .tag(PortfolioTab.overview)
+
+            LedgerScreen(
+                add: { editor = .flow(nil) },
+                edit: { editor = .flow($0) }
+            )
+            .tabItem { Label("Ledger", systemImage: "list.bullet.rectangle") }
+            .tag(PortfolioTab.ledger)
+
+            HistoryScreen(
+                add: { editor = .snapshot(nil) },
+                edit: { editor = .snapshot($0) }
+            )
+            .tabItem { Label("History", systemImage: "chart.xyaxis.line") }
+            .tag(PortfolioTab.history)
+        }
+        .sheet(item: $editor) { route in
+            switch route {
+            case .flow(let flow):
+                FlowEditor(portfolio: store.data, existing: flow)
+                    .modifier(StoreAlert())
+            case .snapshot(let snapshot):
+                SnapshotEditor(portfolio: store.data, existing: snapshot)
+                    .modifier(StoreAlert())
+            case .settings:
+                SettingsScreen()
+                    .modifier(StoreAlert())
+            }
+        }
+        .modifier(StoreAlert(enabled: editor == nil))
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { return }
+            store.reload()
+            _ = try? await ExchangeRateService.shared.estimate(for: ExchangeRateService.day(for: .now))
+        }
+    }
+}
+
+struct StoreAlert: ViewModifier {
+    @EnvironmentObject private var store: PortfolioStore
+    var enabled = true
+
+    func body(content: Content) -> some View {
+        content.alert("Return Ledger", isPresented: Binding(
+            get: { enabled && store.error != nil },
+            set: { if !$0 && enabled { store.error = nil } }
+        )) {
+            Button("OK", role: .cancel) { store.error = nil }
+        } message: {
+            Text(store.error ?? "")
+        }
+    }
+}
+
+enum Theme {
+    static let canvas = adaptive(light: 0xF4F3EE, dark: 0x151A18)
+    static let card = adaptive(light: 0xFFFFFF, dark: 0x222926)
+    static let border = adaptive(light: 0xE4E5DD, dark: 0x363F39)
+    static let muted = adaptive(light: 0x505D54, dark: 0xB5C1B8)
+    static let accent = adaptive(light: 0x286044, dark: 0x9BDBB0)
+    static let positive = adaptive(light: 0x256342, dark: 0xA1DAB2)
+    static let negative = adaptive(light: 0x9D3B30, dark: 0xFFB0A3)
+    static let hero = Color(uiColor: color(0x172F25))
+    static let heroMuted = Color(uiColor: color(0xB9D0BF))
+    static let heroLine = Color(uiColor: color(0x456252))
+
+    private static func adaptive(light: UInt32, dark: UInt32) -> Color {
+        Color(uiColor: UIColor { traits in color(traits.userInterfaceStyle == .dark ? dark : light) })
+    }
+
+    private static func color(_ hex: UInt32) -> UIColor {
+        UIColor(
+            red: CGFloat((hex >> 16) & 255) / 255,
+            green: CGFloat((hex >> 8) & 255) / 255,
+            blue: CGFloat(hex & 255) / 255,
+            alpha: 1
+        )
+    }
+}
+
+struct CanvasPage<Content: View>: View {
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 22) { content }
+                .frame(maxWidth: 680)
+                .padding(.horizontal, 20)
+                .padding(.top, 18)
+                .padding(.bottom, 32)
+                .frame(maxWidth: .infinity)
+        }
+        .background(Theme.canvas.ignoresSafeArea())
+        .toolbarBackground(.visible, for: .tabBar)
+        .toolbarBackground(Theme.card, for: .tabBar)
+    }
+}
+
+struct PageHeader<Control: View>: View {
+    var title: String
+    @ViewBuilder var control: Control
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            Text(title)
+                .font(.system(.largeTitle, design: .serif, weight: .semibold))
+                .accessibilityAddTraits(.isHeader)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            control
+        }
+    }
+}
+
+struct CurrencyPicker: View {
+    @EnvironmentObject private var store: PortfolioStore
+
+    var body: some View {
+        Menu {
+            Picker("Display currency", selection: Binding(
+                get: { store.data.currency },
+                set: { store.setCurrency($0) }
+            )) {
+                ForEach(Currency.allCases) { Text($0.rawValue).tag($0) }
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Text(store.data.currency.rawValue).font(.subheadline.weight(.semibold))
+                Image(systemName: "chevron.down").font(.caption2.weight(.bold)).accessibilityHidden(true)
+            }
+            .padding(.horizontal, 13)
+            .frame(minHeight: 44)
+            .background(Theme.card, in: Capsule())
+            .overlay(Capsule().strokeBorder(Theme.border))
+        }
+        .accessibilityLabel("Display currency")
+        .accessibilityValue(store.data.currency.rawValue)
+    }
+}
+
+struct AddButton: View {
+    var title: String
+    var action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "plus")
+                .font(.body.weight(.semibold))
+                .foregroundStyle(.white)
+                .frame(width: 44, height: 44)
+                .background(Theme.hero, in: Circle())
+        }
+        .accessibilityLabel(title)
+    }
+}
+
+struct Panel<Content: View>: View {
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) { content }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Theme.card, in: RoundedRectangle(cornerRadius: 18))
+            .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(Theme.border).allowsHitTesting(false))
+    }
+}
+
+struct EmptyPanel: View {
+    var icon: String
+    var title: String
+    var detail: String
+
+    var body: some View {
+        Panel {
+            VStack(alignment: .leading, spacing: 9) {
+                Image(systemName: icon)
+                    .font(.title2)
+                    .foregroundStyle(Theme.accent)
+                    .accessibilityHidden(true)
+                Text(title).font(.headline)
+                Text(detail).font(.subheadline).foregroundStyle(Theme.muted)
+            }
+            .padding(18)
+        }
+    }
+}
+
+func returnText(_ rate: Double?) -> String {
+    guard let rate, rate.isFinite else { return "—" }
+    if abs(rate) >= 10 {
+        return (rate * 100).formatted(.number.notation(.scientific).precision(.significantDigits(3))) + "%"
+    }
+    let normalized = abs(rate) < 0.00005 ? 0 : rate
+    return normalized.formatted(.percent.precision(.fractionLength(2)).sign(strategy: normalized == 0 ? .automatic : .always()))
+}
+
+func returnColor(_ rate: Double?) -> Color {
+    guard let rate, abs(rate) >= 0.00005 else { return Theme.muted }
+    return rate > 0 ? Theme.positive : Theme.negative
+}
