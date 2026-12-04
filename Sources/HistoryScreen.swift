@@ -59,6 +59,7 @@ struct HistoryScreen: View {
     @EnvironmentObject private var store: PortfolioStore
     @State private var metric = HistoryMetric.value
     @State private var selection: Date?
+    @State private var gainSnapshotID: UUID?
     @State private var toDelete: Snapshot?
     @State private var history: (portfolio: Portfolio, points: [HistoryPoint])?
     var add: () -> Void
@@ -84,6 +85,7 @@ struct HistoryScreen: View {
             } else if let history, history.portfolio == portfolio {
                 let points = history.points
                 performanceChart(points, currency: portfolio.currency)
+                platformHistory(points, portfolio: portfolio)
 
                 Text("Snapshots").font(.headline).accessibilityAddTraits(.isHeader)
                 Panel {
@@ -118,6 +120,35 @@ struct HistoryScreen: View {
             }
         } message: { _ in
             Text("The snapshot and its chart point will be removed.")
+        }
+    }
+
+    @ViewBuilder
+    private func platformHistory(_ points: [HistoryPoint], portfolio: Portfolio) -> some View {
+        let selected = points.first { $0.id == gainSnapshotID }
+        if let latest = points.last {
+            let point = selected ?? latest
+            let gains = PerformanceEngine(portfolio: portfolio, currency: portfolio.currency).platformGains(at: point.snapshot)
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Platform gain / loss").font(.headline).accessibilityAddTraits(.isHeader)
+                Picker("Snapshot", selection: Binding(
+                    get: { selected?.id },
+                    set: { gainSnapshotID = $0 }
+                )) {
+                    Text(latest.date.formatted(date: .abbreviated, time: .shortened)).tag(nil as UUID?)
+                    ForEach(points.dropLast().reversed()) { item in
+                        Text(item.date.formatted(date: .abbreviated, time: .shortened)).tag(Optional(item.id))
+                    }
+                }
+                .pickerStyle(.menu)
+                if gains.isEmpty {
+                    Text("This snapshot has no recorded platform balances.")
+                        .font(.footnote)
+                        .foregroundStyle(Theme.muted)
+                } else {
+                    PlatformGainPanel(gains: gains, currency: portfolio.currency)
+                }
+            }
         }
     }
 

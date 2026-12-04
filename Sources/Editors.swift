@@ -1,5 +1,7 @@
 import SwiftUI
 
+private let maximumBalance = Decimal(1_000_000_000_000)
+
 private func inputString(_ decimal: Decimal) -> String {
     decimal.formatted(.number.grouping(.never).precision(.fractionLength(0...16)))
 }
@@ -29,7 +31,7 @@ func inputDecimal(_ input: String) -> Decimal? {
 
 private func balance(_ input: String) -> Decimal? {
     guard let amount = inputDecimal(input),
-          (Decimal(-1_000_000_000_000)...Decimal(1_000_000_000_000)).contains(amount) else { return nil }
+          abs(amount) <= maximumBalance else { return nil }
     return amount
 }
 
@@ -86,7 +88,7 @@ struct FlowEditor: View {
                 Section {
                     Toggle("Internal transfer", isOn: $isInternal)
                 } footer: {
-                    Text("Use for money moved between your tracked platforms. Internal transfers appear in the ledger and are excluded from returns and cash flow totals.")
+                    Text("Record a withdrawal from the source and a deposit to the destination. Transfers count toward each platform’s gain or loss and are excluded from portfolio returns and cash flow totals.")
                 }
 
                 ExchangeRateSection(date: date, saved: existing.map { EntryRates(date: $0.date, rate: $0.rates) },
@@ -168,7 +170,21 @@ private struct PositionDraft: Identifiable {
     var id = UUID()
     var platform = ""
     var amount = ""
+    var secondSubtotal = ""
     var currency: Currency
+
+    var usesSubtotals: Bool { platform == "okx" }
+
+    var subtotals: PlatformValue.Subtotals? {
+        guard usesSubtotals, let first = balance(amount), let second = balance(secondSubtotal) else { return nil }
+        return PlatformValue.Subtotals(first: first, second: second)
+    }
+
+    var total: Decimal? {
+        guard usesSubtotals, !secondSubtotal.trimmed.isEmpty else { return balance(amount) }
+        guard let total = subtotals?.total, abs(total) <= maximumBalance else { return nil }
+        return total
+    }
 }
 
 struct SnapshotEditor: View {
@@ -188,9 +204,13 @@ struct SnapshotEditor: View {
         let date = existing?.date ?? Date().ledgerMinute
         _date = State(initialValue: date)
         let previous = existing ?? portfolio.orderedSnapshots.last
-        var rows = previous?.positions.map {
-            PositionDraft(id: $0.id, platform: $0.platform.platformKey,
-                          amount: inputString($0.money.amount), currency: $0.money.currency)
+        var rows = previous?.positions.map { position in
+            let platform = position.platform.platformKey
+            let subtotals = platform == "okx" ? position.subtotals : nil
+            return PositionDraft(id: position.id, platform: platform,
+                                 amount: inputString(subtotals?.first ?? position.money.amount),
+                                 secondSubtotal: subtotals.map { inputString($0.second) } ?? "",
+                                 currency: position.money.currency)
         } ?? []
         if existing == nil {
             let used = Set(portfolio.flows.map { $0.platform.platformKey })
@@ -212,7 +232,15 @@ struct SnapshotEditor: View {
                 ForEach($positions) { $position in
                     Section {
                         PlatformPicker(selection: $position.platform)
-                        TextField("Balance", text: $position.amount).keyboardType(.numbersAndPunctuation)
+                        if position.usesSubtotals {
+                            TextField("Subtotal 1", text: $position.amount).keyboardType(.numbersAndPunctuation)
+                            TextField("Subtotal 2 (optional)", text: $position.secondSubtotal)
+                                .keyboardType(.numbersAndPunctuation)
+                            LabeledContent("Total", value: position.total.map(position.currency.format) ?? "—")
+                                .monospacedDigit()
+                        } else {
+                            TextField("Balance", text: $position.amount).keyboardType(.numbersAndPunctuation)
+                        }
                         Picker("Currency", selection: $position.currency) { CurrencyChoices() }
                         if positions.count > 1 {
                             let id = position.id
@@ -257,8 +285,10 @@ struct SnapshotEditor: View {
         var values: [PlatformValue] = []
         for row in positions {
             guard let name = store.data.platformName(for: row.platform),
-                  let amount = balance(row.amount) else {
-                validation = "Enter a platform and a valid balance for each row. Use 0 for an empty account."
+                  let amount = row.total else {
+                validation = row.usesSubtotals
+                    ? "Enter valid OKX subtotals with a combined balance between −1 trillion and 1 trillion. Subtotal 2 can be blank."
+                    : "Enter a platform and a valid balance for each row. Use 0 for an empty account."
                 return
             }
             guard !values.contains(where: {
@@ -267,7 +297,8 @@ struct SnapshotEditor: View {
                 validation = "Combine balances for the same platform and currency into one row."
                 return
             }
-            values.append(PlatformValue(id: row.id, platform: name, money: Money(amount: amount, currency: row.currency)))
+            values.append(PlatformValue(id: row.id, platform: name, money: Money(amount: amount, currency: row.currency),
+                                        subtotals: row.subtotals))
         }
         guard let rates, rates.applies(to: date) else {
             validation = "Daily exchange rates are needed to save this entry."

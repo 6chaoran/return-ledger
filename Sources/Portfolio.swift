@@ -72,9 +72,16 @@ struct CashFlow: Codable, Identifiable, Equatable {
 }
 
 struct PlatformValue: Codable, Identifiable, Equatable {
+    struct Subtotals: Codable, Equatable {
+        var first: Decimal
+        var second: Decimal
+        var total: Decimal { first + second }
+    }
+
     var id = UUID()
     var platform: String
     var money: Money
+    var subtotals: Subtotals? = nil
 }
 
 struct Snapshot: Codable, Identifiable, Equatable {
@@ -148,8 +155,12 @@ struct CashTotals: Equatable {
     var withdrawals: Decimal = 0
     var net: Decimal { deposits - withdrawals }
 
-    init(flows: [CashFlow], currency: Currency) {
-        for flow in flows where !flow.isInternal {
+    func gain(at value: Decimal) -> Decimal? {
+        deposits > 0 ? value - net : nil
+    }
+
+    init(flows: [CashFlow], currency: Currency, includingInternal: Bool = false) {
+        for flow in flows where includingInternal || !flow.isInternal {
             let amount = flow.value(in: currency)
             switch flow.kind {
             case .deposit: deposits += amount
@@ -157,6 +168,14 @@ struct CashTotals: Equatable {
             }
         }
     }
+}
+
+struct PlatformGain: Identifiable {
+    var id: String { platform.platformKey }
+    var platform: String
+    var value: Decimal
+    var cash: CashTotals
+    var gain: Decimal? { cash.gain(at: value) }
 }
 
 struct Performance {
@@ -167,7 +186,7 @@ struct Performance {
 
     var value: Decimal
     var cash: CashTotals
-    var gain: Decimal? { cash.deposits > 0 ? value - cash.net : nil }
+    var gain: Decimal? { cash.gain(at: value) }
     var simple: Double?
     var timeWeighted: TimeWeighted?
     var annualizedMoneyWeighted: Double?
@@ -193,11 +212,22 @@ struct PerformanceEngine {
     var portfolio: Portfolio
     var currency: Currency
 
+    func platformGains(at snapshot: Snapshot) -> [PlatformGain] {
+        let flows = Dictionary(grouping: portfolio.flows.filter { $0.date <= snapshot.date }, by: { $0.platform.platformKey })
+        let balances = Dictionary(grouping: snapshot.positions, by: { $0.platform.platformKey })
+        return balances.values.compactMap { positions in
+            guard let first = positions.first else { return nil }
+            let cash = CashTotals(flows: flows[first.platform.platformKey] ?? [], currency: currency, includingInternal: true)
+            let value = positions.reduce(Decimal(0)) { $0 + $1.money.value(in: currency, using: snapshot.rates) }
+            return PlatformGain(platform: first.platform, value: value, cash: cash)
+        }.sorted { $0.platform.localizedStandardCompare($1.platform) == .orderedAscending }
+    }
+
     func performance(at snapshot: Snapshot, calendar: Calendar = .current) -> Performance {
         let flows = portfolio.flows.filter { !$0.isInternal && $0.date <= snapshot.date }
         let value = snapshot.value(in: currency)
         let totals = CashTotals(flows: flows, currency: currency)
-        let simple = totals.deposits > 0 ? ((value - totals.net) / totals.deposits).double : nil
+        let simple = totals.gain(at: value).map { ($0 / totals.deposits).double }
         let events = Dictionary(grouping: flows, by: \.date).map { date, flows in
             Event(date: date, amount: flows.reduce(Decimal(0)) { $0 + $1.signedValue(in: currency) })
         }.sorted { $0.date < $1.date }

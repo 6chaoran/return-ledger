@@ -13,7 +13,8 @@ struct OverviewScreen: View {
 
     var body: some View {
         let latest = portfolio.orderedSnapshots.last
-        let result = latest.map { PerformanceEngine(portfolio: portfolio, currency: currency).performance(at: $0) }
+        let engine = PerformanceEngine(portfolio: portfolio, currency: currency)
+        let result = latest.map { engine.performance(at: $0) }
         let cash = CashTotals(flows: portfolio.flows, currency: currency)
 
         CanvasPage {
@@ -50,6 +51,13 @@ struct OverviewScreen: View {
                     )
                     .font(.footnote)
                     .foregroundStyle(Theme.muted)
+                }
+                let gains = engine.platformGains(at: latest)
+                if !gains.isEmpty {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Platform gain / loss").font(.headline).accessibilityAddTraits(.isHeader)
+                        PlatformGainPanel(gains: gains, currency: currency)
+                    }
                 }
             }
 
@@ -192,6 +200,39 @@ struct OverviewScreen: View {
     }
 }
 
+struct PlatformGainPanel: View {
+    let gains: [PlatformGain]
+    let currency: Currency
+
+    var body: some View {
+        Panel {
+            ForEach(gains) { platform in
+                let gain = platform.gain
+                let amount = gain.map { ($0 > 0 ? "+" : "") + currency.format($0) }
+                LabeledContent {
+                    Text(amount ?? "—")
+                        .monospacedDigit()
+                        .foregroundStyle(returnColor(gain?.double))
+                        .accessibilityLabel(amount ?? "Gain or loss unavailable")
+                } label: {
+                    Text(platform.platform)
+                }
+                .font(.subheadline.weight(.medium))
+                .padding(.horizontal, 16)
+                .padding(.vertical, 13)
+                if platform.id != gains.last?.id {
+                    Divider().padding(.horizontal, 16)
+                }
+            }
+        }
+        if gains.contains(where: { $0.gain == nil }) {
+            Text("A platform needs a recorded deposit or incoming transfer to calculate gain or loss.")
+                .font(.footnote)
+                .foregroundStyle(Theme.muted)
+        }
+    }
+}
+
 private struct ReturnMethods: View {
     @Environment(\.dismiss) private var dismiss
 
@@ -201,6 +242,8 @@ private struct ReturnMethods: View {
                 VStack(alignment: .leading, spacing: 20) {
                     explanation("Simple return",
                                 "Gain or loss divided by total deposits. Gain or loss equals snapshot value plus withdrawals minus deposits.")
+                    explanation("Platform gain or loss",
+                                "Uses the platform’s balance and transactions through the snapshot. Transfers count as withdrawals from the source and deposits to the destination.")
                     explanation("Time-weighted return",
                                 "Links returns between valuations. Enter the portfolio value after each external cash flow for exact results. With cash flows between valuations, the app links Modified Dietz estimates.")
                     explanation("Money-weighted return",
