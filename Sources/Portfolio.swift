@@ -93,6 +93,12 @@ struct Snapshot: Codable, Identifiable, Equatable {
     func value(in currency: Currency) -> Decimal {
         positions.reduce(0) { $0 + $1.money.value(in: currency, using: rates) }
     }
+
+    func platformValues(in currency: Currency) -> [String: Decimal] {
+        positions.reduce(into: [:]) { values, position in
+            values[position.platform.platformKey, default: 0] += position.money.value(in: currency, using: rates)
+        }
+    }
 }
 
 struct Portfolio: Codable, Equatable {
@@ -214,12 +220,13 @@ struct PerformanceEngine {
 
     func platformGains(at snapshot: Snapshot) -> [PlatformGain] {
         let flows = Dictionary(grouping: portfolio.flows.filter { $0.date <= snapshot.date }, by: { $0.platform.platformKey })
-        let balances = Dictionary(grouping: snapshot.positions, by: { $0.platform.platformKey })
-        return balances.values.compactMap { positions in
-            guard let first = positions.first else { return nil }
-            let cash = CashTotals(flows: flows[first.platform.platformKey] ?? [], currency: currency, includingInternal: true)
-            let value = positions.reduce(Decimal(0)) { $0 + $1.money.value(in: currency, using: snapshot.rates) }
-            return PlatformGain(platform: first.platform, value: value, cash: cash)
+        let values = snapshot.platformValues(in: currency)
+        var seen: Set<String> = []
+        return snapshot.positions.compactMap { position in
+            let key = position.platform.platformKey
+            guard seen.insert(key).inserted, let value = values[key] else { return nil }
+            let cash = CashTotals(flows: flows[key] ?? [], currency: currency, includingInternal: true)
+            return PlatformGain(platform: position.platform, value: value, cash: cash)
         }.sorted { $0.platform.localizedStandardCompare($1.platform) == .orderedAscending }
     }
 

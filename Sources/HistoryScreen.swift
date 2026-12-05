@@ -43,6 +43,7 @@ private enum HistoryMetric: String, CaseIterable, Identifiable {
 private struct HistoryPoint: Identifiable {
     var snapshot: Snapshot
     var result: Performance
+    var platformValues: [String: Decimal]
     var id: UUID { snapshot.id }
     var date: Date { snapshot.date }
 }
@@ -50,15 +51,48 @@ private struct HistoryPoint: Identifiable {
 private struct PlotPoint: Identifiable {
     var point: HistoryPoint
     var number: Double
-    var segment: Int
-    var id: UUID { point.id }
+    var segment: String
+    var platform: String?
+    var id: String { "\(point.id.uuidString):\(platform ?? "")" }
     var date: Date { point.date }
+
+    static func series(_ points: [HistoryPoint], platform: String? = nil,
+                       number: (HistoryPoint) -> Double?) -> [Self] {
+        var segment = 0
+        return points.compactMap { point in
+            guard let number = number(point), number.isFinite else {
+                segment += 1
+                return nil
+            }
+            return PlotPoint(point: point, number: number, segment: "\(platform ?? ""):\(segment)", platform: platform)
+        }
+    }
+
+    static func valueDomain(for plot: [Self]) -> ClosedRange<Double>? {
+        let values = plot.map(\.number)
+        guard let min = values.min(), let max = values.max() else { return nil }
+        let padding = min == max ? Swift.max(abs(min) * 0.03, 0.01) : (max - min) * 0.08
+        let lower = min >= 0 ? Swift.max(0, min - padding) : min - padding
+        let upper = max <= 0 && min < 0 ? Swift.min(0, max + padding) : max + padding
+        return lower...upper
+    }
+}
+
+private struct ChartPlatform: Identifiable {
+    var name: String
+    var color: Color
+    var id: String { name.platformKey }
 }
 
 struct HistoryScreen: View {
+    private static let platformColors: [Color] = [
+        Theme.accent, .blue, .orange, .purple, .teal, .pink, .indigo, .brown
+    ]
+
     @EnvironmentObject private var store: PortfolioStore
     @State private var metric = HistoryMetric.value
     @State private var selection: Date?
+    @State private var selectedPlatforms: Set<String> = []
     @State private var gainSnapshotID: UUID?
     @State private var toDelete: Snapshot?
     @State private var history: (portfolio: Portfolio, points: [HistoryPoint])?
@@ -84,7 +118,7 @@ struct HistoryScreen: View {
                     .controlSize(.large)
             } else if let history, history.portfolio == portfolio {
                 let points = history.points
-                performanceChart(points, currency: portfolio.currency)
+                performanceChart(points, portfolio: portfolio)
                 platformHistory(points, portfolio: portfolio)
 
                 Text("Snapshots").font(.headline).accessibilityAddTraits(.isHeader)
@@ -158,7 +192,11 @@ struct HistoryScreen: View {
             var points: [HistoryPoint] = []
             for snapshot in portfolio.orderedSnapshots {
                 try Task.checkCancellation()
-                points.append(HistoryPoint(snapshot: snapshot, result: engine.performance(at: snapshot)))
+                points.append(HistoryPoint(
+                    snapshot: snapshot,
+                    result: engine.performance(at: snapshot),
+                    platformValues: snapshot.platformValues(in: portfolio.currency)
+                ))
             }
             return points
         }
@@ -171,12 +209,21 @@ struct HistoryScreen: View {
         }
     }
 
-    private func performanceChart(_ points: [HistoryPoint], currency: Currency) -> some View {
-        let plot = plotPoints(points)
-        let selected = selection.flatMap { date in
-            plot.min { abs($0.date.timeIntervalSince(date)) < abs($1.date.timeIntervalSince(date)) }
+    private func performanceChart(_ points: [HistoryPoint], portfolio: Portfolio) -> some View {
+        let currency = portfolio.currency
+        let choices = metric == .value ? platformChoices(points, names: portfolio.platforms) : []
+        let platforms = choices.filter { selectedPlatforms.contains($0.id) }
+        let plot = platforms.isEmpty
+            ? PlotPoint.series(points) { metric.number($0.result) }
+            : platforms.flatMap { platform in
+                PlotPoint.series(points, platform: platform.id) { $0.platformValues[platform.id]?.double }
+            }
+        let timeline = platforms.isEmpty ? plot.map(\.point) : points
+        let cursor = selection.flatMap { date in
+            timeline.min { abs($0.date.timeIntervalSince(date)) < abs($1.date.timeIntervalSince(date)) }
         }
-        let headline = selected?.point ?? points.last
+        let headline = cursor ?? points.last
+        let title = platforms.isEmpty ? metric.title : "Platform value"
 
         return Panel {
             VStack(alignment: .leading, spacing: 13) {
@@ -187,25 +234,35 @@ struct HistoryScreen: View {
                 }
                 .pickerStyle(.segmented)
 
-                Text(metric.title).font(.subheadline.weight(.medium)).foregroundStyle(Theme.muted)
+                if !choices.isEmpty {
+                    platformMenu(choices, selected: platforms.count)
+                }
+
+                Text(title).font(.subheadline.weight(.medium)).foregroundStyle(Theme.muted)
                 if let headline {
-                    Text(metric.text(headline.result, currency: currency))
-                        .font(.system(.title2, design: .serif, weight: .semibold))
-                        .monospacedDigit()
-                        .accessibilityLabel(metric.number(headline.result) == nil
-                                            ? "Unavailable" : metric.text(headline.result, currency: currency))
+                    if platforms.isEmpty {
+                        Text(metric.text(headline.result, currency: currency))
+                            .font(.system(.title2, design: .serif, weight: .semibold))
+                            .monospacedDigit()
+                            .accessibilityLabel(metric.number(headline.result) == nil
+                                                ? "Unavailable" : metric.text(headline.result, currency: currency))
+                    }
                     Text(headline.date.formatted(date: .abbreviated, time: .shortened))
                         .font(.caption)
                         .foregroundStyle(Theme.muted)
+                    if !platforms.isEmpty {
+                        platformReadings(platforms, at: headline, currency: currency)
+                    }
                 }
 
-                if plot.isEmpty {
-                    Text("There is no calculable return in this history yet.")
+                if let first = timeline.first?.date, let last = timeline.last?.date, !plot.isEmpty {
+                    chart(plot, platforms: platforms, cursor: cursor, first: first, last: last, title: title)
+                } else {
+                    Text(platforms.isEmpty ? "There is no calculable return in this history yet."
+                                           : "No recorded balances for the selected platforms.")
                         .font(.subheadline)
                         .foregroundStyle(Theme.muted)
                         .frame(maxWidth: .infinity, minHeight: 120, alignment: .leading)
-                } else {
-                    chart(plot, selected: selected)
                 }
 
                 if let subtitle = metric.subtitle,
@@ -217,44 +274,96 @@ struct HistoryScreen: View {
         }
     }
 
-    private func plotPoints(_ points: [HistoryPoint]) -> [PlotPoint] {
-        var segment = 0
-        return points.compactMap { point in
-            guard let number = metric.number(point.result), number.isFinite else {
-                segment += 1
-                return nil
-            }
-            return PlotPoint(point: point, number: number, segment: segment)
+    private func platformChoices(_ points: [HistoryPoint], names: [String]) -> [ChartPlatform] {
+        let recorded = Set(points.flatMap { $0.platformValues.keys })
+        return names.filter { recorded.contains($0.platformKey) }.enumerated().map { index, name in
+            ChartPlatform(name: name, color: Self.platformColors[index % Self.platformColors.count])
         }
     }
 
-    private func chart(_ plot: [PlotPoint], selected: PlotPoint?) -> some View {
+    private func platformMenu(_ choices: [ChartPlatform], selected: Int) -> some View {
+        Menu {
+            Button {
+                selectedPlatforms.removeAll()
+            } label: {
+                if selected == 0 { Label("Portfolio total", systemImage: "checkmark") }
+                else { Text("Portfolio total") }
+            }
+            Divider()
+            ForEach(choices) { platform in
+                Toggle(platform.name, isOn: Binding(
+                    get: { selectedPlatforms.contains(platform.id) },
+                    set: { enabled in
+                        if enabled { selectedPlatforms.insert(platform.id) }
+                        else { selectedPlatforms.remove(platform.id) }
+                    }
+                ))
+                .menuActionDismissBehavior(.disabled)
+            }
+        } label: {
+            Label(selected == 0 ? "Portfolio total" : "Platforms (\(selected))", systemImage: "line.3.horizontal.decrease.circle")
+                .font(.subheadline.weight(.semibold))
+        }
+        .accessibilityLabel("Chart platforms")
+        .accessibilityValue(selected == 0 ? "Portfolio total" : "\(selected) selected")
+    }
+
+    private func platformReadings(_ platforms: [ChartPlatform], at point: HistoryPoint, currency: Currency) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(platforms) { platform in
+                let amount = point.platformValues[platform.id].map(currency.format)
+                LabeledContent {
+                    Text(amount ?? "—")
+                        .monospacedDigit()
+                        .accessibilityLabel(amount ?? "No recorded balance")
+                } label: {
+                    Label {
+                        Text(platform.name)
+                    } icon: {
+                        Circle().fill(platform.color).frame(width: 8, height: 8)
+                    }
+                }
+                .font(.subheadline)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func chart(_ plot: [PlotPoint], platforms: [ChartPlatform], cursor: HistoryPoint?,
+                       first: Date, last: Date, title: String) -> some View {
         let groups = Dictionary(grouping: plot, by: \.segment).mapValues(\.count)
-        let first = plot[0].date
-        let last = plot[plot.count - 1].date
+        let choices = Dictionary(uniqueKeysWithValues: platforms.map { ($0.id, $0) })
         let padding = max(60, last.timeIntervalSince(first) * 0.05)
 
-        return Chart {
+        let graph = Chart {
             ForEach(plot) { item in
+                let platform = item.platform.flatMap { choices[$0] }
+                let color = platform?.color ?? Theme.accent
                 if (groups[item.segment] ?? 0) > 1 {
                     LineMark(
                         x: .value("Date", item.date),
-                        y: .value(metric.title, item.number),
+                        y: .value(title, item.number),
                         series: .value("Segment", item.segment)
                     )
-                    .foregroundStyle(Theme.accent)
+                    .foregroundStyle(color)
                     .lineStyle(StrokeStyle(lineWidth: 2.5))
+                    .accessibilityLabel(Text(platform?.name ?? title))
                 } else {
-                    PointMark(x: .value("Date", item.date), y: .value(metric.title, item.number))
-                        .foregroundStyle(Theme.accent)
+                    PointMark(x: .value("Date", item.date), y: .value(title, item.number))
+                        .foregroundStyle(color)
                         .symbolSize(48)
+                        .accessibilityLabel(Text(platform?.name ?? title))
                 }
             }
-            if let selected {
-                RuleMark(x: .value("Selected date", selected.date)).foregroundStyle(Theme.border)
-                PointMark(x: .value("Date", selected.date), y: .value(metric.title, selected.number))
-                    .foregroundStyle(Theme.accent)
-                    .symbolSize(70)
+            if let cursor {
+                RuleMark(x: .value("Selected date", cursor.date)).foregroundStyle(Theme.border)
+                ForEach(plot.filter { $0.point.id == cursor.id }) { item in
+                    let color = item.platform.flatMap { choices[$0]?.color } ?? Theme.accent
+                    PointMark(x: .value("Date", item.date), y: .value(title, item.number))
+                        .foregroundStyle(color)
+                        .symbolSize(70)
+                        .accessibilityHidden(true)
+                }
             }
         }
         .chartLegend(.hidden)
@@ -280,7 +389,7 @@ struct HistoryScreen: View {
                 AxisValueLabel {
                     if let number = value.as(Double.self) {
                         if metric == .value {
-                            Text(number.formatted(.number.notation(.compactName).precision(.fractionLength(0...1))))
+                            Text(number.formatted(.number.notation(.compactName).precision(.fractionLength(0...2))))
                         } else if abs(number) >= 100 {
                             Text((number * 100).formatted(.number.notation(.scientific).precision(.significantDigits(2))) + "%")
                         } else {
@@ -292,7 +401,13 @@ struct HistoryScreen: View {
         }
         .chartXSelection(value: $selection)
         .frame(height: 184)
-        .accessibilityLabel(metric.title + " over time")
+        .accessibilityLabel(title + " over time")
+
+        if !platforms.isEmpty, let domain = PlotPoint.valueDomain(for: plot) {
+            graph.chartYScale(domain: domain)
+        } else {
+            graph
+        }
     }
 
     private func snapshotRow(_ point: HistoryPoint, currency: Currency) -> some View {
