@@ -55,8 +55,8 @@ struct OverviewScreen: View {
                 let gains = engine.platformGains(at: latest)
                 if !gains.isEmpty {
                     VStack(alignment: .leading, spacing: 10) {
-                        Text("Platform gain / loss").font(.headline).accessibilityAddTraits(.isHeader)
-                        PlatformGainPanel(gains: gains, currency: currency)
+                        Text("Platform balances").font(.headline).accessibilityAddTraits(.isHeader)
+                        PlatformGainPanel(gains: gains, currency: currency, showsBalance: true)
                     }
                 }
             }
@@ -203,23 +203,41 @@ struct OverviewScreen: View {
 struct PlatformGainPanel: View {
     let gains: [PlatformGain]
     let currency: Currency
+    var showsBalance = false
 
     var body: some View {
         Panel {
             ForEach(gains) { platform in
                 let gain = platform.gain
                 let amount = gain.map { ($0 > 0 ? "+" : "") + currency.format($0) }
-                LabeledContent {
-                    Text(amount ?? "—")
-                        .monospacedDigit()
-                        .foregroundStyle(returnColor(gain?.double))
-                        .accessibilityLabel(amount ?? "Gain or loss unavailable")
-                } label: {
-                    Text(platform.platform)
+                VStack(alignment: .leading, spacing: 4) {
+                    if showsBalance {
+                        let balance = currency.format(platform.value)
+                        LabeledContent(platform.platform) {
+                            Text(balance)
+                                .monospacedDigit()
+                                .accessibilityLabel("Balance \(balance)")
+                        }
+                        .fontWeight(.semibold)
+                    }
+                    LabeledContent {
+                        Text(amount ?? "—")
+                            .monospacedDigit()
+                            .foregroundStyle(returnColor(gain?.double))
+                            .accessibilityLabel(amount ?? "Gain or loss unavailable")
+                    } label: {
+                        if showsBalance {
+                            Text("Gain / loss").foregroundStyle(Theme.muted)
+                        } else {
+                            Text(platform.platform)
+                        }
+                    }
+                    .font(showsBalance ? .caption.weight(.medium) : .subheadline.weight(.medium))
                 }
                 .font(.subheadline.weight(.medium))
                 .padding(.horizontal, 16)
                 .padding(.vertical, 13)
+                .accessibilityElement(children: .combine)
                 if platform.id != gains.last?.id {
                     Divider().padding(.horizontal, 16)
                 }
