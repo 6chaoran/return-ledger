@@ -96,6 +96,7 @@ struct HistoryScreen: View {
     @State private var gainSnapshotID: UUID?
     @State private var toDelete: Snapshot?
     @State private var history: (portfolio: Portfolio, points: [HistoryPoint])?
+    @Binding var hidesFinancialValues: Bool
     var add: () -> Void
     var edit: (Snapshot) -> Void
 
@@ -104,6 +105,7 @@ struct HistoryScreen: View {
         CanvasPage {
             PageHeader(title: "History") {
                 CurrencyPicker()
+                PeekButton(isHidden: $hidesFinancialValues)
                 AddButton(title: "Take snapshot", action: add)
             }
 
@@ -118,7 +120,12 @@ struct HistoryScreen: View {
                     .controlSize(.large)
             } else if let history, history.portfolio == portfolio {
                 let points = history.points
-                performanceChart(points, portfolio: portfolio)
+                if hidesFinancialValues {
+                    EmptyPanel(icon: "eye.slash", title: "Values hidden",
+                               detail: "Tap the eye button to show balances and returns.")
+                } else {
+                    performanceChart(points, portfolio: portfolio)
+                }
                 platformHistory(points, portfolio: portfolio)
 
                 Text("Snapshots").font(.headline).accessibilityAddTraits(.isHeader)
@@ -180,7 +187,7 @@ struct HistoryScreen: View {
                         .font(.footnote)
                         .foregroundStyle(Theme.muted)
                 } else {
-                    PlatformGainPanel(gains: gains, currency: portfolio.currency)
+                    PlatformGainPanel(gains: gains, currency: portfolio.currency, isHidden: hidesFinancialValues)
                 }
             }
         }
@@ -421,12 +428,12 @@ struct HistoryScreen: View {
             }
             Spacer(minLength: 4)
             VStack(alignment: .trailing, spacing: 4) {
-                Text(metric.text(point.result, currency: currency))
+                FinancialText(value: metric.number(point.result).map { _ in metric.text(point.result, currency: currency) },
+                              label: metric.title, isHidden: hidesFinancialValues)
                     .font(.subheadline.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(metric == .value ? Color.primary : returnColor(metric.number(point.result)))
-                    .accessibilityLabel(metric.number(point.result) == nil
-                                        ? "Unavailable" : metric.text(point.result, currency: currency))
-                if metric == .timeWeighted && point.result.timeWeighted?.estimated == true {
+                    .foregroundStyle(metric == .value ? Color.primary
+                                     : returnColor(hidesFinancialValues ? nil : metric.number(point.result)))
+                if !hidesFinancialValues && metric == .timeWeighted && point.result.timeWeighted?.estimated == true {
                     Text("Estimated").font(.caption).foregroundStyle(Theme.muted)
                 }
             }

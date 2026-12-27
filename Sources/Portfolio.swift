@@ -165,6 +165,10 @@ struct CashTotals: Equatable {
         deposits > 0 ? value - net : nil
     }
 
+    func simpleReturn(at value: Decimal) -> Double? {
+        gain(at: value).map { ($0 / deposits).double }
+    }
+
     init(flows: [CashFlow], currency: Currency, includingInternal: Bool = false) {
         for flow in flows where includingInternal || !flow.isInternal {
             let amount = flow.value(in: currency)
@@ -182,6 +186,7 @@ struct PlatformGain: Identifiable {
     var value: Decimal
     var cash: CashTotals
     var gain: Decimal? { cash.gain(at: value) }
+    var simpleReturn: Double? { cash.simpleReturn(at: value) }
 }
 
 struct PlatformAllocation {
@@ -250,7 +255,7 @@ struct PerformanceEngine {
         let flows = portfolio.flows.filter { !$0.isInternal && $0.date <= snapshot.date }
         let value = snapshot.value(in: currency)
         let totals = CashTotals(flows: flows, currency: currency)
-        let simple = totals.gain(at: value).map { ($0 / totals.deposits).double }
+        let simple = totals.simpleReturn(at: value)
         let events = Dictionary(grouping: flows, by: \.date).map { date, flows in
             Event(date: date, amount: flows.reduce(Decimal(0)) { $0 + $1.signedValue(in: currency) })
         }.sorted { $0.date < $1.date }

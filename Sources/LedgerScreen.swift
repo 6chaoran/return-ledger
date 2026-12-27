@@ -4,6 +4,8 @@ struct LedgerScreen: View {
     @EnvironmentObject private var store: PortfolioStore
     @State private var filter: String?
     @State private var toDelete: CashFlow?
+    @ScaledMetric(relativeTo: .caption) private var dateWidth: CGFloat = 66
+    @Binding var hidesFinancialValues: Bool
     var add: () -> Void
     var edit: (CashFlow) -> Void
 
@@ -45,6 +47,7 @@ struct LedgerScreen: View {
                         Text("\(flows.count) \(flows.count == 1 ? "entry" : "entries")")
                             .font(.footnote)
                             .foregroundStyle(Theme.muted)
+                        PeekButton(isHidden: $hidesFinancialValues)
                     }
                 }
             }
@@ -66,13 +69,21 @@ struct LedgerScreen: View {
                 Spacer()
             } else {
                 VStack(spacing: 0) {
-                    HStack {
-                        Text("Platform / date")
+                    HStack(spacing: 9) {
+                        HStack(spacing: 4) {
+                            Text("Date")
+                            Image(systemName: "chevron.down").font(.caption2)
+                        }
+                            .frame(width: min(dateWidth, 88), alignment: .leading)
+                            .accessibilityLabel("Date, newest first")
+                        Text("Platform")
                         Spacer()
                         Text("Amount (\(store.data.currency.rawValue))")
                     }
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(Theme.muted)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
                     Divider()
@@ -126,8 +137,17 @@ struct LedgerScreen: View {
         let date = flow.date.formatted(date: .abbreviated, time: .omitted)
         let amount = flow.signedValue(in: currency).formatted(.number.sign(strategy: .always()).precision(.fractionLength(2)))
         let color = flow.kind == .deposit ? Theme.positive : Theme.negative
+        let compactDate = Date.FormatStyle().day().month(.abbreviated)
+        let dateFormat = Calendar.current.isDate(flow.date, equalTo: .now, toGranularity: .year)
+            ? compactDate : compactDate.year(.twoDigits)
 
         return HStack(spacing: 9) {
+            Text(flow.date, format: dateFormat)
+                .font(.caption)
+                .foregroundStyle(Theme.muted)
+                .minimumScaleFactor(0.72)
+                .frame(width: min(dateWidth, 88), alignment: .leading)
+
             Image(systemName: flow.isInternal ? "arrow.left.arrow.right" : flow.kind.icon)
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(color)
@@ -139,15 +159,10 @@ struct LedgerScreen: View {
                 .truncationMode(.tail)
                 .frame(minWidth: 28, maxWidth: .infinity, alignment: .leading)
 
-            Text(flow.date, format: .dateTime.day().month(.abbreviated).year(.twoDigits))
-                .font(.caption)
-                .foregroundStyle(Theme.muted)
-                .minimumScaleFactor(0.72)
-                .layoutPriority(1)
-
-            Text(amount)
+            FinancialText(value: amount, label: "Amount", isHidden: hidesFinancialValues)
                 .font(.subheadline.weight(.semibold))
                 .monospacedDigit()
+                .foregroundStyle(hidesFinancialValues ? Theme.muted : color)
                 .minimumScaleFactor(0.65)
                 .layoutPriority(2)
         }
@@ -155,7 +170,7 @@ struct LedgerScreen: View {
         .frame(minHeight: 44)
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(platform), \(direction), \(date)")
-        .accessibilityValue("\(currency.rawValue) \(amount)")
+        .accessibilityLabel("\(date), \(platform), \(direction)")
+        .accessibilityValue(hidesFinancialValues ? "Amount hidden" : "\(currency.rawValue) \(amount)")
     }
 }

@@ -35,12 +35,14 @@ private enum EditorRoute: Identifiable {
 private struct PortfolioTabs: View {
     @Environment(\.scenePhase) private var scenePhase
     @EnvironmentObject private var store: PortfolioStore
+    @AppStorage("hideFinancialValues") private var hidesFinancialValues = false
     @State private var tab = PortfolioTab.overview
     @State private var editor: EditorRoute?
 
     var body: some View {
         TabView(selection: $tab) {
             OverviewScreen(
+                hidesFinancialValues: $hidesFinancialValues,
                 addFlow: { editor = .flow(nil) },
                 addSnapshot: { editor = .snapshot(nil) },
                 showHistory: { tab = .history },
@@ -50,6 +52,7 @@ private struct PortfolioTabs: View {
             .tag(PortfolioTab.overview)
 
             LedgerScreen(
+                hidesFinancialValues: $hidesFinancialValues,
                 add: { editor = .flow(nil) },
                 edit: { editor = .flow($0) }
             )
@@ -57,6 +60,7 @@ private struct PortfolioTabs: View {
             .tag(PortfolioTab.ledger)
 
             HistoryScreen(
+                hidesFinancialValues: $hidesFinancialValues,
                 add: { editor = .snapshot(nil) },
                 edit: { editor = .snapshot($0) }
             )
@@ -65,6 +69,20 @@ private struct PortfolioTabs: View {
         }
         .sheet(item: $editor) { route in
             switch route {
+            case .flow(.some(_)) where hidesFinancialValues, .snapshot(_) where hidesFinancialValues:
+                NavigationStack {
+                    ContentUnavailableView {
+                        Label("Values hidden", systemImage: "eye.slash")
+                    } description: {
+                        Text("Show financial values to open this entry.")
+                    } actions: {
+                        Button("Show values") { hidesFinancialValues = false }
+                            .buttonStyle(.borderedProminent)
+                    }
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) { Button("Cancel") { editor = nil } }
+                    }
+                }
             case .flow(let flow):
                 FlowEditor(portfolio: store.data, existing: flow)
                     .modifier(StoreAlert())
@@ -102,7 +120,7 @@ struct StoreAlert: ViewModifier {
 }
 
 enum Theme {
-    static let canvas = adaptive(light: 0xF4F6F1, dark: 0x101A16)
+    static let canvas = adaptive(light: 0xDDEAE2, dark: 0x0D1511)
     static let card = adaptive(light: 0xFFFFFF, dark: 0x18251F)
     static let border = adaptive(light: 0xDDE5DC, dark: 0x344840)
     static let muted = adaptive(light: 0x505D54, dark: 0xB5C1B8)
@@ -116,7 +134,7 @@ enum Theme {
     static let snapshotButton = adaptive(light: 0xDCEFE1, dark: 0xBEE8CA)
     static let canvasFill = LinearGradient(
         stops: [
-            .init(color: adaptive(light: 0xCEE9DD, dark: 0x1C3D30), location: 0),
+            .init(color: adaptive(light: 0xC9E0D4, dark: 0x162A20), location: 0),
             .init(color: canvas, location: 0.70)
         ],
         startPoint: .topTrailing, endPoint: .bottomLeading
@@ -133,10 +151,7 @@ enum Theme {
         colors: [heroPositive.opacity(0.65), heroPositive.opacity(0.14)],
         startPoint: .topTrailing, endPoint: .bottomLeading
     )
-    static let glassTint = LinearGradient(
-        colors: [adaptive(light: 0xC8EFDD, dark: 0x2D5846).opacity(0.36), card.opacity(0.18)],
-        startPoint: .topTrailing, endPoint: .bottomLeading
-    )
+    static let glassSurface = adaptive(light: 0xFAFCF9, dark: 0x29392F)
     static let glassRim = LinearGradient(
         colors: [adaptive(light: 0xFFFFFF, dark: 0x719C87), adaptive(light: 0xAECFBE, dark: 0x31483E)],
         startPoint: .topTrailing, endPoint: .bottomLeading
@@ -239,6 +254,36 @@ struct AddButton: View {
     }
 }
 
+struct PeekButton: View {
+    @Binding var isHidden: Bool
+    var onHero = false
+
+    var body: some View {
+        Button { isHidden.toggle() } label: {
+            Image(systemName: isHidden ? "eye.slash" : "eye")
+                .font(.body.weight(.semibold))
+                .foregroundStyle(onHero ? Color.white : Theme.accent)
+                .frame(width: 44, height: 44)
+                .background(onHero ? Color.white.opacity(0.14) : Theme.glassSurface, in: Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(isHidden ? "Show financial values" : "Hide financial values")
+    }
+}
+
+struct FinancialText: View {
+    let value: String?
+    let label: String
+    let isHidden: Bool
+    var mask = "******"
+
+    var body: some View {
+        Text(isHidden ? mask : value ?? "—")
+            .accessibilityLabel(label)
+            .accessibilityValue(isHidden ? "Hidden" : value ?? "Unavailable")
+    }
+}
+
 struct Panel<Content: View>: View {
     @ViewBuilder var content: Content
 
@@ -257,9 +302,9 @@ struct FrostedCard: ViewModifier {
         return content
             .background {
                 if reduceTransparency {
-                    shape.fill(Theme.card)
+                    shape.fill(Theme.glassSurface)
                 } else {
-                    shape.fill(.thinMaterial).overlay { shape.fill(Theme.glassTint) }
+                    shape.fill(.thinMaterial).overlay { shape.fill(Theme.glassSurface.opacity(0.72)) }
                 }
             }
             .clipShape(shape)

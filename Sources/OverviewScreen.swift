@@ -3,6 +3,7 @@ import SwiftUI
 struct OverviewScreen: View {
     @EnvironmentObject private var store: PortfolioStore
     @State private var showMethods = false
+    @Binding var hidesFinancialValues: Bool
     var addFlow: () -> Void
     var addSnapshot: () -> Void
     var showHistory: () -> Void
@@ -68,7 +69,7 @@ struct OverviewScreen: View {
                             snapshotButton
                         }
                     }
-                    PlatformBalancesPanel(platforms: platforms, currency: currency)
+                    PlatformBalancesPanel(platforms: platforms, currency: currency, isHidden: hidesFinancialValues)
                 }
             }
 
@@ -99,7 +100,8 @@ struct OverviewScreen: View {
                     Divider().padding(.horizontal, 16)
                     metricRow(
                         "Time-weighted",
-                        detail: result?.timeWeighted?.estimated == true ? "Estimated from valuations" : "Since inception",
+                        detail: !hidesFinancialValues && result?.timeWeighted?.estimated == true
+                            ? "Estimated from valuations" : "Since inception",
                         rate: result?.timeWeighted?.rate
                     )
                     Divider().padding(.horizontal, 16)
@@ -118,32 +120,37 @@ struct OverviewScreen: View {
     private func balanceCard(latest: Snapshot?, result: Performance?, showsSnapshotButton: Bool) -> some View {
         let shape = RoundedRectangle(cornerRadius: 24)
         return VStack(alignment: .leading, spacing: 11) {
-            Text("Portfolio value")
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(Theme.heroMuted)
+            HStack {
+                Text("Portfolio value")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(Theme.heroMuted)
+                Spacer()
+                PeekButton(isHidden: $hidesFinancialValues, onHero: true)
+            }
 
-            Text(result.map { currency.format($0.value) } ?? "—")
+            FinancialText(value: result.map { currency.format($0.value) }, label: "Portfolio value",
+                          isHidden: hidesFinancialValues)
                 .font(.system(.largeTitle, design: .serif, weight: .semibold))
                 .monospacedDigit()
                 .foregroundStyle(.white)
                 .lineLimit(2)
                 .minimumScaleFactor(0.68)
-                .accessibilityLabel(result.map { currency.format($0.value) } ?? "No valuation")
 
             if let latest, let result {
                 Text("As of \(latest.date.formatted(date: .abbreviated, time: .shortened))")
                     .font(.footnote)
                     .foregroundStyle(Theme.heroMuted)
-                if let gain = result.gain {
-                    let amount = signedGain(gain, currency: currency)
-                    Text(amount)
-                        .font(.subheadline.weight(.semibold))
-                        .monospacedDigit()
-                        .foregroundStyle(gain < 0 ? Theme.heroNegative : Theme.heroPositive)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(Color.white.opacity(0.08), in: Capsule())
-                        .accessibilityLabel("Gain or loss \(amount)")
+                if hidesFinancialValues || result.gain != nil {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 10) {
+                            gainText(result.gain).fixedSize()
+                            ReturnBadge(rate: result.simple, isHidden: hidesFinancialValues, onHero: true).fixedSize()
+                        }
+                        VStack(alignment: .leading, spacing: 6) {
+                            gainText(result.gain)
+                            ReturnBadge(rate: result.simple, isHidden: hidesFinancialValues, onHero: true)
+                        }
+                    }
                 }
             } else {
                 Text("Save a snapshot to record what your investments are worth.")
@@ -168,6 +175,15 @@ struct OverviewScreen: View {
         .overlay(shape.strokeBorder(Theme.portfolioRim).allowsHitTesting(false))
     }
 
+    private func gainText(_ gain: Decimal?) -> some View {
+        let color = (gain ?? 0) < 0 ? Theme.heroNegative : Theme.heroPositive
+        return FinancialText(value: gain.map { signedGain($0, currency: currency) }, label: "Gain or loss",
+                             isHidden: hidesFinancialValues)
+            .font(.subheadline.weight(.semibold))
+            .monospacedDigit()
+            .foregroundStyle(hidesFinancialValues ? Color.white : color)
+    }
+
     private var platformHeading: some View {
         Text("Platform balances").font(.headline).accessibilityAddTraits(.isHeader)
     }
@@ -188,7 +204,7 @@ struct OverviewScreen: View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
             Text(title).foregroundStyle(emphasized ? Color.primary : Theme.muted)
             Spacer(minLength: 4)
-            Text(currency.format(value))
+            FinancialText(value: currency.format(value), label: title, isHidden: hidesFinancialValues)
                 .fontWeight(emphasized ? .semibold : .medium)
                 .monospacedDigit()
                 .multilineTextAlignment(.trailing)
@@ -206,11 +222,10 @@ struct OverviewScreen: View {
                 Text(detail).font(.footnote).foregroundStyle(Theme.muted)
             }
             Spacer(minLength: 4)
-            Text(returnText(rate))
+            FinancialText(value: rate.map { returnText($0) }, label: title, isHidden: hidesFinancialValues, mask: "****")
                 .font(.headline.monospacedDigit())
-                .foregroundStyle(returnColor(rate))
+                .foregroundStyle(returnColor(hidesFinancialValues ? nil : rate))
                 .multilineTextAlignment(.trailing)
-                .accessibilityLabel(rate == nil ? "Unavailable" : returnText(rate))
         }
         .padding(16)
         .accessibilityElement(children: .combine)
@@ -223,21 +238,45 @@ private func signedGain(_ gain: Decimal, currency: Currency) -> String {
 
 private let missingGainMessage = "A platform needs a recorded deposit or incoming transfer to calculate gain or loss."
 
+private struct ReturnBadge: View {
+    let rate: Double?
+    let isHidden: Bool
+    var onHero = false
+
+    var body: some View {
+        let color = returnColor(isHidden ? nil : rate)
+        let heroColor = (rate ?? 0) < 0 ? Theme.heroNegative : Theme.heroPositive
+        let foreground = onHero ? (isHidden ? Color.white : heroColor) : color
+        FinancialText(value: rate.map { returnText($0) }, label: "Simple return", isHidden: isHidden, mask: "****")
+            .font(.footnote.weight(.semibold))
+            .monospacedDigit()
+            .foregroundStyle(foreground)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4)
+            .background(foreground.opacity(onHero ? 0.16 : 0.12), in: Capsule())
+    }
+}
+
 private struct PlatformBalancesPanel: View {
     let platforms: [PlatformGain]
     let currency: Currency
+    let isHidden: Bool
 
     var body: some View {
         let allocation = PlatformAllocation(platforms)
         Panel {
-            if let allocation {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Allocation").font(.footnote.weight(.semibold)).foregroundStyle(Theme.muted)
-                    if allocation.hasNegativeBalances {
-                        Text("Shares include negative balances in the net total.")
-                            .font(.footnote).foregroundStyle(Theme.muted)
-                    } else {
-                        allocationBar(allocation)
+            if isHidden || allocation != nil {
+                Group {
+                    if isHidden {
+                        Capsule().fill(Theme.muted.opacity(0.25)).frame(height: 12)
+                            .accessibilityLabel("Allocation hidden")
+                    } else if let allocation {
+                        if allocation.hasNegativeBalances {
+                            Text("Shares include negative balances in the net total.")
+                                .font(.footnote).foregroundStyle(Theme.muted)
+                        } else {
+                            allocationBar(allocation)
+                        }
                     }
                 }
                 .padding(.horizontal, 16)
@@ -252,7 +291,7 @@ private struct PlatformBalancesPanel: View {
                 }
             }
         }
-        if platforms.contains(where: { $0.gain == nil }) {
+        if !isHidden && platforms.contains(where: { $0.gain == nil }) {
             Text(missingGainMessage).font(.footnote).foregroundStyle(Theme.muted)
         }
     }
@@ -275,28 +314,29 @@ private struct PlatformBalancesPanel: View {
         let balance = currency.format(platform.value)
         let amount = platform.gain.map { signedGain($0, currency: currency) }
         let identity = HStack(spacing: 8) {
-            if allocation?.hasNegativeBalances == false {
+            if isHidden || allocation?.hasNegativeBalances == false {
                 Circle().fill(color(at: index))
                     .frame(width: 8, height: 8)
                     .accessibilityHidden(true)
             }
             VStack(alignment: .leading, spacing: 3) {
                 Text(platform.platform).fontWeight(.semibold)
-                if let allocation {
-                    let share = allocation.share(for: platform).formatted(.percent.precision(.fractionLength(0...2)))
-                    Text(share)
-                        .font(.footnote.monospacedDigit())
+                if isHidden || allocation != nil {
+                    let share = allocation.map {
+                        $0.share(for: platform).formatted(.percent.precision(.fractionLength(0...2)))
+                    }
+                    FinancialText(value: share, label: "Allocation", isHidden: isHidden, mask: "****")
+                        .font(.footnote.weight(.bold).monospacedDigit())
                         .foregroundStyle(Theme.muted)
-                        .accessibilityLabel("Allocation \(share)")
                 }
             }
         }
         let amounts = VStack(alignment: .trailing, spacing: 3) {
-            Text(balance).fontWeight(.semibold).accessibilityLabel("Balance \(balance)")
-            Text(amount ?? "—")
+            FinancialText(value: balance, label: "Balance", isHidden: isHidden).fontWeight(.semibold)
+            FinancialText(value: amount, label: "Gain or loss", isHidden: isHidden)
                 .font(.footnote.weight(.medium))
-                .foregroundStyle(returnColor(platform.gain?.double))
-                .accessibilityLabel(amount.map { "Gain or loss \($0)" } ?? "Gain or loss unavailable")
+                .foregroundStyle(returnColor(isHidden ? nil : platform.gain?.double))
+            ReturnBadge(rate: platform.simpleReturn, isHidden: isHidden)
         }
         .monospacedDigit()
         .multilineTextAlignment(.trailing)
@@ -326,6 +366,7 @@ private struct PlatformBalancesPanel: View {
 struct PlatformGainPanel: View {
     let gains: [PlatformGain]
     let currency: Currency
+    let isHidden: Bool
 
     var body: some View {
         Panel {
@@ -333,10 +374,9 @@ struct PlatformGainPanel: View {
                 let gain = platform.gain
                 let amount = gain.map { signedGain($0, currency: currency) }
                 LabeledContent {
-                    Text(amount ?? "—")
+                    FinancialText(value: amount, label: "Gain or loss", isHidden: isHidden)
                         .monospacedDigit()
-                        .foregroundStyle(returnColor(gain?.double))
-                        .accessibilityLabel(amount ?? "Gain or loss unavailable")
+                        .foregroundStyle(returnColor(isHidden ? nil : gain?.double))
                 } label: {
                     Text(platform.platform)
                 }
@@ -348,7 +388,7 @@ struct PlatformGainPanel: View {
                 }
             }
         }
-        if gains.contains(where: { $0.gain == nil }) {
+        if !isHidden && gains.contains(where: { $0.gain == nil }) {
             Text(missingGainMessage).font(.footnote).foregroundStyle(Theme.muted)
         }
     }
