@@ -117,7 +117,7 @@ struct OverviewScreen: View {
 
     private func balanceCard(latest: Snapshot?, result: Performance?, showsSnapshotButton: Bool) -> some View {
         let shape = RoundedRectangle(cornerRadius: 24)
-        VStack(alignment: .leading, spacing: 11) {
+        return VStack(alignment: .leading, spacing: 11) {
             Text("Portfolio value")
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(Theme.heroMuted)
@@ -274,21 +274,21 @@ private struct PlatformBalancesPanel: View {
     private func balanceRow(_ platform: PlatformGain, index: Int, allocation: PlatformAllocation?) -> some View {
         let balance = currency.format(platform.value)
         let amount = platform.gain.map { signedGain($0, currency: currency) }
-        let identity = VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 8) {
-                if allocation?.hasNegativeBalances == false {
-                    Circle().fill(color(at: index))
-                        .frame(width: 8, height: 8)
-                        .accessibilityHidden(true)
-                }
-                Text(platform.platform).fontWeight(.semibold)
+        let identity = HStack(spacing: 8) {
+            if allocation?.hasNegativeBalances == false {
+                Circle().fill(color(at: index))
+                    .frame(width: 8, height: 8)
+                    .accessibilityHidden(true)
             }
-            if let allocation {
-                let share = allocation.share(for: platform).formatted(.percent.precision(.fractionLength(0...2)))
-                Text(share)
-                    .font(.footnote.monospacedDigit())
-                    .foregroundStyle(Theme.muted)
-                    .accessibilityLabel("Allocation \(share)")
+            VStack(alignment: .leading, spacing: 3) {
+                Text(platform.platform).fontWeight(.semibold)
+                if let allocation {
+                    let share = allocation.share(for: platform).formatted(.percent.precision(.fractionLength(0...2)))
+                    Text(share)
+                        .font(.footnote.monospacedDigit())
+                        .foregroundStyle(Theme.muted)
+                        .accessibilityLabel("Allocation \(share)")
+                }
             }
         }
         let amounts = VStack(alignment: .trailing, spacing: 3) {
