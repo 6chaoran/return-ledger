@@ -8,7 +8,7 @@ enum Currency: String, Codable, CaseIterable, Identifiable {
     var id: Self { self }
 
     func format(_ amount: Decimal) -> String {
-        "\(rawValue) \(amount.formatted(.number.precision(.fractionLength(2))))"
+        "\(rawValue) \(amount.formattedAmount)"
     }
 }
 
@@ -109,9 +109,10 @@ struct Portfolio: Codable, Equatable {
     var snapshots: [Snapshot] = []
     var currency: Currency = .sgd
     private(set) var customPlatforms: [String]? = nil
+    private(set) var platformIcons: [String: Data]? = nil
 
     var hasRecords: Bool {
-        !flows.isEmpty || !snapshots.isEmpty || !(customPlatforms ?? []).isEmpty
+        !flows.isEmpty || !snapshots.isEmpty || !(customPlatforms ?? []).isEmpty || !(platformIcons ?? [:]).isEmpty
     }
 
     var platforms: [String] {
@@ -129,6 +130,16 @@ struct Portfolio: Codable, Equatable {
 
     mutating func addPlatform(_ name: String) {
         customPlatforms = (customPlatforms ?? []) + [name]
+    }
+
+    func platformIcon(for platform: String) -> Data? {
+        platformIcons?[platform.platformKey]
+    }
+
+    mutating func setPlatformIcon(_ data: Data?, for platform: String) {
+        var icons = platformIcons ?? [:]
+        icons[platform.platformKey] = data
+        platformIcons = icons.isEmpty ? nil : icons
     }
 
     var orderedSnapshots: [Snapshot] {
@@ -430,4 +441,5 @@ struct PerformanceEngine {
 
 extension Decimal {
     var double: Double { NSDecimalNumber(decimal: self).doubleValue }
+    var formattedAmount: String { formatted(.number.precision(.fractionLength(2))) }
 }

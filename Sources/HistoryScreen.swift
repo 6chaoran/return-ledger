@@ -120,12 +120,7 @@ struct HistoryScreen: View {
                     .controlSize(.large)
             } else if let history, history.portfolio == portfolio {
                 let points = history.points
-                if hidesFinancialValues {
-                    EmptyPanel(icon: "eye.slash", title: "Values hidden",
-                               detail: "Tap the eye button to show balances and returns.")
-                } else {
-                    performanceChart(points, portfolio: portfolio)
-                }
+                performanceChart(points, portfolio: portfolio)
                 platformHistory(points, portfolio: portfolio)
 
                 Text("Snapshots").font(.headline).accessibilityAddTraits(.isHeader)
@@ -241,40 +236,47 @@ struct HistoryScreen: View {
                 }
                 .pickerStyle(.segmented)
 
-                if !choices.isEmpty {
-                    platformMenu(choices, selected: platforms.count)
-                }
-
-                Text(title).font(.subheadline.weight(.medium)).foregroundStyle(Theme.muted)
-                if let headline {
-                    if platforms.isEmpty {
-                        Text(metric.text(headline.result, currency: currency))
-                            .font(.system(.title2, design: .serif, weight: .semibold))
-                            .monospacedDigit()
-                            .accessibilityLabel(metric.number(headline.result) == nil
-                                                ? "Unavailable" : metric.text(headline.result, currency: currency))
-                    }
-                    Text(headline.date.formatted(date: .abbreviated, time: .shortened))
-                        .font(.caption)
-                        .foregroundStyle(Theme.muted)
-                    if !platforms.isEmpty {
-                        platformReadings(platforms, at: headline, currency: currency)
-                    }
-                }
-
-                if let first = timeline.first?.date, let last = timeline.last?.date, !plot.isEmpty {
-                    chart(plot, platforms: platforms, cursor: cursor, first: first, last: last, title: title)
-                } else {
-                    Text(platforms.isEmpty ? "There is no calculable return in this history yet."
-                                           : "No recorded balances for the selected platforms.")
+                if hidesFinancialValues && metric == .value {
+                    Label("Amounts hidden", systemImage: "eye.slash")
                         .font(.subheadline)
                         .foregroundStyle(Theme.muted)
                         .frame(maxWidth: .infinity, minHeight: 120, alignment: .leading)
-                }
+                } else {
+                    if !choices.isEmpty {
+                        platformMenu(choices, selected: platforms.count)
+                    }
 
-                if let subtitle = metric.subtitle,
-                   metric != .timeWeighted || points.contains(where: { $0.result.timeWeighted?.estimated == true }) {
-                    Text(subtitle).font(.caption).foregroundStyle(Theme.muted)
+                    Text(title).font(.subheadline.weight(.medium)).foregroundStyle(Theme.muted)
+                    if let headline {
+                        if platforms.isEmpty {
+                            Text(metric.text(headline.result, currency: currency))
+                                .font(.system(.title2, design: .serif, weight: .semibold))
+                                .monospacedDigit()
+                                .accessibilityLabel(metric.number(headline.result) == nil
+                                                    ? "Unavailable" : metric.text(headline.result, currency: currency))
+                        }
+                        Text(headline.date.formatted(date: .abbreviated, time: .shortened))
+                            .font(.caption)
+                            .foregroundStyle(Theme.muted)
+                        if !platforms.isEmpty {
+                            platformReadings(platforms, at: headline, currency: currency)
+                        }
+                    }
+
+                    if let first = timeline.first?.date, let last = timeline.last?.date, !plot.isEmpty {
+                        chart(plot, platforms: platforms, cursor: cursor, first: first, last: last, title: title)
+                    } else {
+                        Text(platforms.isEmpty ? "There is no calculable return in this history yet."
+                                               : "No recorded balances for the selected platforms.")
+                            .font(.subheadline)
+                            .foregroundStyle(Theme.muted)
+                            .frame(maxWidth: .infinity, minHeight: 120, alignment: .leading)
+                    }
+
+                    if let subtitle = metric.subtitle,
+                       metric != .timeWeighted || points.contains(where: { $0.result.timeWeighted?.estimated == true }) {
+                        Text(subtitle).font(.caption).foregroundStyle(Theme.muted)
+                    }
                 }
             }
             .padding(16)
@@ -429,11 +431,10 @@ struct HistoryScreen: View {
             Spacer(minLength: 4)
             VStack(alignment: .trailing, spacing: 4) {
                 FinancialText(value: metric.number(point.result).map { _ in metric.text(point.result, currency: currency) },
-                              label: metric.title, isHidden: hidesFinancialValues)
+                              label: metric.title, isHidden: hidesFinancialValues && metric == .value)
                     .font(.subheadline.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(metric == .value ? Color.primary
-                                     : returnColor(hidesFinancialValues ? nil : metric.number(point.result)))
-                if !hidesFinancialValues && metric == .timeWeighted && point.result.timeWeighted?.estimated == true {
+                    .foregroundStyle(metric == .value ? Color.primary : returnColor(metric.number(point.result)))
+                if metric == .timeWeighted && point.result.timeWeighted?.estimated == true {
                     Text("Estimated").font(.caption).foregroundStyle(Theme.muted)
                 }
             }

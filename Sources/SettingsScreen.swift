@@ -25,7 +25,16 @@ struct SettingsScreen: View {
                     }
                 }
                 Section("Platforms") {
-                    ForEach(store.data.platforms, id: \.self) { name in Text(name) }
+                    ForEach(store.data.platforms, id: \.self) { name in
+                        NavigationLink {
+                            PlatformIconEditor(platform: name)
+                        } label: {
+                            HStack(spacing: 10) {
+                                PlatformAvatar(data: store.data.platformIcon(for: name))
+                                Text(name)
+                            }
+                        }
+                    }
                     AddPlatformButton()
                 }
                 resetSection
@@ -100,7 +109,7 @@ struct SettingsScreen: View {
             .disabled(store.storageIssue != nil)
             if resetComplete { Label("Portfolio reset", systemImage: "checkmark.circle") }
         } footer: {
-            Text("Deletes transactions, snapshots, custom platforms, and saved on-device copies. Separate exports and disconnected portfolios stay in Files.")
+            Text("Deletes transactions, snapshots, custom platforms, platform icons, and saved on-device copies. Separate exports and disconnected portfolios stay in Files.")
         }
         .alert("Reset all portfolio data?", isPresented: $confirmReset) {
             TextField("Type RESET to confirm", text: $resetText).textInputAutocapitalization(.characters)

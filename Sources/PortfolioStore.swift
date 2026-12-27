@@ -168,6 +168,15 @@ final class PortfolioStore: ObservableObject {
         return update { $0.addPlatform(name) } ? name : nil
     }
 
+    func setPlatformIcon(_ icon: Data?, for name: String) {
+        guard data.platformName(for: name.platformKey) != nil else {
+            error = "This platform is no longer in the current portfolio."
+            return
+        }
+        guard icon != data.platformIcon(for: name) else { return }
+        update { $0.setPlatformIcon(icon, for: name) }
+    }
+
     func setCurrency(_ currency: Currency) {
         guard data.currency != currency else { return }
         update { $0.currency = currency }

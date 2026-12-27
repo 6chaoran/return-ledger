@@ -140,16 +140,21 @@ enum Theme {
         startPoint: .topTrailing, endPoint: .bottomLeading
     )
     static let portfolioFill = LinearGradient(
-        colors: [Color(uiColor: color(0x305743)), hero, Color(uiColor: color(0x142D23))],
-        startPoint: .topLeading, endPoint: .bottomTrailing
+        colors: [Color(uiColor: color(0x174F39)), Color(uiColor: color(0x092D20)), Color(uiColor: color(0x093F2D))],
+        startPoint: .top, endPoint: .bottomTrailing
     )
     static let portfolioHighlight = RadialGradient(
-        colors: [heroPositive.opacity(0.19), .clear],
-        center: .topTrailing, startRadius: 0, endRadius: 185
+        colors: [Color(uiColor: color(0x7EF9B3)).opacity(0.68), heroPositive.opacity(0.13), .clear],
+        center: UnitPoint(x: 0.37, y: -0.18), startRadius: 0, endRadius: 150
     )
     static let portfolioRim = LinearGradient(
-        colors: [heroPositive.opacity(0.65), heroPositive.opacity(0.14)],
-        startPoint: .topTrailing, endPoint: .bottomLeading
+        stops: [
+            .init(color: heroPositive.opacity(0.94), location: 0),
+            .init(color: heroPositive.opacity(0.32), location: 0.37),
+            .init(color: heroPositive.opacity(0.16), location: 0.69),
+            .init(color: heroPositive.opacity(0.78), location: 1)
+        ],
+        startPoint: .topLeading, endPoint: .bottomTrailing
     )
     static let glassSurface = adaptive(light: 0xFAFCF9, dark: 0x29392F)
     static let glassRim = LinearGradient(
@@ -267,7 +272,7 @@ struct PeekButton: View {
                 .background(onHero ? Color.white.opacity(0.14) : Theme.glassSurface, in: Circle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(isHidden ? "Show financial values" : "Hide financial values")
+        .accessibilityLabel(isHidden ? "Show amounts" : "Hide amounts")
     }
 }
 
@@ -275,10 +280,8 @@ struct FinancialText: View {
     let value: String?
     let label: String
     let isHidden: Bool
-    var mask = "******"
-
     var body: some View {
-        Text(isHidden ? mask : value ?? "—")
+        Text(isHidden ? "******" : value ?? "—")
             .accessibilityLabel(label)
             .accessibilityValue(isHidden ? "Hidden" : value ?? "Unavailable")
     }
