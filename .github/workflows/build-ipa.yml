@@ -17,7 +17,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: 6492d76b3ada83b98f7b9d599418d3ee06e04e8c
+          ref: 12a77ca007d4b6128bb3eae526397d139591287e
 
       - name: Select the iOS SDK
         run: |
@@ -67,7 +67,7 @@ jobs:
       - name: Upload verified assets to the release draft
         env:
           RUN_ID: ${{ github.run_id }}
-          SOURCE_SHA: 6492d76b3ada83b98f7b9d599418d3ee06e04e8c
+          SOURCE_SHA: 12a77ca007d4b6128bb3eae526397d139591287e
         run: |
           test "$(gh release view v1.5.0 --json isDraft,targetCommitish --jq '.isDraft and (.targetCommitish == env.SOURCE_SHA)')" = true
           gh run download "$RUN_ID" --name ReturnLedger-IPA
@@ -84,7 +84,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          ref: 6492d76b3ada83b98f7b9d599418d3ee06e04e8c
+          ref: 12a77ca007d4b6128bb3eae526397d139591287e
 
       - name: Verify allocation calculations
         run: |
