@@ -114,11 +114,16 @@ struct HistoryScreen: View {
     var add: () -> Void
     var edit: (Snapshot) -> Void
 
+    private var historyCalendar: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        return calendar
+    }
+
     var body: some View {
         let portfolio = store.data
         let today = Date.now
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = timeZone
+        let calendar = historyCalendar
         let ranges = HistoryRange.options(for: portfolio, today: today, calendar: calendar)
         let activeRange = ranges.contains(range) ? range : .allTime
         let query = Query(portfolio: portfolio, interval: activeRange.interval(today: today, calendar: calendar),
