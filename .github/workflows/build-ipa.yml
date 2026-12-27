@@ -8,7 +8,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 15
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
@@ -17,11 +17,121 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: 25cb1dc5fc9057d5cb49a3988325967a8ee1f84f
 
       - name: Select the iOS SDK
         run: |
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Verify calendar ranges and return calculations
+        run: |
+          cat > "$RUNNER_TEMP/HistoryRangeChecks.swift" <<'SWIFT'
+          import Foundation
+
+          @main
+          struct HistoryRangeChecks {
+              static func main() {
+                  var calendar = Calendar(identifier: .gregorian)
+                  calendar.timeZone = TimeZone(identifier: "America/New_York")!
+                  let rates = ExchangeRates(sgdPerUSD: 1.25, sgdPerCNY: 0.25)
+
+                  func date(_ year: Int, _ month: Int, _ day: Int, _ hour: Int = 0) -> Date {
+                      calendar.date(from: DateComponents(year: year, month: month, day: day, hour: hour))!
+                  }
+                  func flow(_ date: Date, _ kind: FlowKind, _ amount: Decimal,
+                            internalTransfer: Bool = false, valuation: Decimal? = nil) -> CashFlow {
+                      CashFlow(date: date, platform: "IBKR", kind: kind, money: .init(amount: amount, currency: .usd),
+                               rates: rates, isInternal: internalTransfer,
+                               valueAfterFlow: valuation.map { .init(amount: $0, currency: .usd) })
+                  }
+                  func snapshot(_ date: Date, _ value: Decimal) -> Snapshot {
+                      Snapshot(date: date, positions: [.init(platform: "IBKR", money: .init(amount: value, currency: .usd))],
+                               rates: rates)
+                  }
+                  func near(_ actual: Double?, _ expected: Double) {
+                      guard let actual else { preconditionFailure("Expected \(expected), found no return") }
+                      precondition(abs(actual - expected) < 1e-9, "Expected \(expected), found \(actual)")
+                  }
+
+                  let today = date(2026, 7, 3, 12)
+                  let start = date(2026, 1, 1)
+                  let end = date(2026, 7, 3, 8)
+                  let preDeposit = flow(date(2024, 8, 1), .deposit, 100_000, internalTransfer: true)
+                  let openingDeposit = flow(date(2025, 3, 1), .deposit, 100)
+                  let boundaryDeposit = flow(start, .deposit, 20)
+                  var portfolio = Portfolio()
+                  portfolio.flows = [boundaryDeposit, preDeposit, openingDeposit]
+                  portfolio.snapshots = [
+                      snapshot(date(2025, 12, 31, 16), 130), snapshot(start, 150),
+                      snapshot(end, 165), snapshot(date(2026, 12, 31, 23), 180),
+                      snapshot(date(2027, 1, 1), 192)
+                  ]
+                  let options = HistoryRange.options(for: portfolio, today: today, calendar: calendar)
+                  precondition(options == [.allTime, .yearToDate, .year(2026), .year(2025)])
+                  var depositsMissing = portfolio
+                  depositsMissing.flows = [preDeposit, flow(date(2024, 1, 3), .withdrawal, 50)]
+                  precondition(HistoryRange.options(for: depositsMissing, today: today, calendar: calendar) == [.allTime, .yearToDate])
+                  precondition(HistoryRange.allTime.interval(today: today, calendar: calendar) == nil)
+                  let ytd = HistoryRange.yearToDate.interval(today: today, calendar: calendar)!
+                  let fullYear = HistoryRange.year(2026).interval(today: today, calendar: calendar)!
+                  precondition(ytd.start == start && ytd.end == date(2026, 7, 4))
+                  precondition(fullYear.start == start && fullYear.end == date(2027, 1, 1))
+                  precondition(portfolio.snapshots.filter { $0.date >= ytd.start && $0.date < ytd.end }.count == 2)
+                  precondition(portfolio.snapshots.filter { $0.date >= fullYear.start && $0.date < fullYear.end }.count == 3)
+
+                  var engine = PerformanceEngine(portfolio: portfolio, currency: .usd)
+                  let opening = engine.opening(at: start)
+                  precondition(opening.balance == 150 && opening.isPostFlow && !opening.isEstimated)
+                  let ytdResult = engine.performance(at: snapshot(end, 165), opening: opening, calendar: calendar)
+                  precondition(ytdResult.gain == 15 && ytdResult.cash.deposits == 0)
+                  near(ytdResult.simple, 0.1)
+                  near(ytdResult.timeWeighted?.rate, 0.1)
+                  precondition(ytdResult.timeWeighted?.estimated == false)
+                  near(ytdResult.annualizedMoneyWeighted,
+                       pow(1.1, 365.0 / Double(calendar.dateComponents([.day], from: start, to: calendar.startOfDay(for: end)).day!)) - 1)
+                  let all = engine.performance(at: snapshot(end, 165), calendar: calendar)
+                  precondition(all.gain == 45)
+                  near(all.simple, 0.375)
+                  near(all.timeWeighted?.rate, 0.43)
+
+                  engine.portfolio.snapshots.removeAll { $0.date == start }
+                  engine.portfolio.flows.append(flow(date(2025, 12, 31, 18), .deposit, 10))
+                  let bridged = engine.opening(at: start)
+                  precondition(bridged.balance == 140 && !bridged.isPostFlow && bridged.isEstimated)
+                  let estimated = engine.performance(at: snapshot(end, 176), opening: bridged, calendar: calendar)
+                  precondition(estimated.cash.deposits == 20)
+                  near(estimated.simple, 0.1)
+                  near(estimated.timeWeighted?.rate, 0.1)
+                  precondition(estimated.timeWeighted?.estimated == true)
+
+                  engine.portfolio.flows.append(flow(start, .deposit, 10, valuation: 168))
+                  precondition(engine.opening(at: start).balance == 140, "Incomplete boundary marks must be ignored")
+                  engine.portfolio.flows.removeAll { $0.id == boundaryDeposit.id }
+                  let inline = engine.opening(at: start)
+                  precondition(inline.balance == 168 && inline.isPostFlow && !inline.isEstimated)
+
+                  engine.portfolio.snapshots.removeAll { $0.date < end }
+                  engine.portfolio.flows = [openingDeposit]
+                  let missing = engine.opening(at: start)
+                  precondition(missing.balance == nil)
+                  let unknown = engine.performance(at: snapshot(end, 165), opening: missing, calendar: calendar)
+                  precondition(unknown.value == 165 && unknown.gain == nil && unknown.simple == nil
+                               && unknown.timeWeighted == nil && unknown.annualizedMoneyWeighted == nil)
+
+                  engine.portfolio.flows = [preDeposit, boundaryDeposit]
+                  let firstYear = engine.opening(at: start)
+                  precondition(firstYear.balance == 0 && !firstYear.isPostFlow)
+                  let first = engine.performance(at: snapshot(end, 22), opening: firstYear, calendar: calendar)
+                  near(first.simple, 0.1)
+                  near(first.timeWeighted?.rate, 0.1)
+                  precondition(first.cash.deposits == 20)
+                  print("Passed period bounds, deposit-based years, all-time returns, and exact, estimated, missing and inception openings.")
+              }
+          }
+          SWIFT
+          xcrun swiftc Sources/Portfolio.swift Sources/HistoryRange.swift "$RUNNER_TEMP/HistoryRangeChecks.swift" -o "$RUNNER_TEMP/history-checks"
+          "$RUNNER_TEMP/history-checks"
 
       - name: Build the sideloadable IPA
         run: |
@@ -51,3 +161,125 @@ jobs:
             dist/ReturnLedger.ipa.sha256
           if-no-files-found: error
           retention-days: 14
+
+  upload-release:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_REPO: ${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Upload verified assets to the release draft
+        env:
+          RUN_ID: ${{ github.run_id }}
+          SOURCE_SHA: 25cb1dc5fc9057d5cb49a3988325967a8ee1f84f
+        run: |
+          test "$(gh release view v1.8.0 --json isDraft,targetCommitish --jq '.isDraft and (.targetCommitish == env.SOURCE_SHA)')" = true
+          gh run download "$RUN_ID" --name ReturnLedger-IPA
+          sha256sum -c ReturnLedger.ipa.sha256
+          gh release upload v1.8.0 ReturnLedger.ipa ReturnLedger.ipa.sha256
+
+  simulator-review:
+    runs-on: macos-15
+    timeout-minutes: 7
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+    steps:
+      - name: Check out release source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: 25cb1dc5fc9057d5cb49a3988325967a8ee1f84f
+
+      - name: Build a simulator copy with selectable start screens
+        run: |
+          app="$RUNNER_TEMP/ReturnLedger.app"
+          mkdir -p "$app"
+          sed -i '' 's/var tab = PortfolioTab.overview/var tab: PortfolioTab = ProcessInfo.processInfo.arguments.contains("history-review") ? .history : .overview/' Sources/ReturnLedgerApp.swift
+          sed -i '' 's/var range = HistoryRange.allTime/var range: HistoryRange = ProcessInfo.processInfo.arguments.contains("ytd-review") ? .yearToDate : .allTime/' Sources/HistoryScreen.swift
+          sed -i '' 's/var metric = HistoryMetric.value/var metric: HistoryMetric = ProcessInfo.processInfo.arguments.contains("ytd-review") ? .simple : .value/' Sources/HistoryScreen.swift
+          sdk=$(xcrun --sdk iphonesimulator --show-sdk-path)
+          xcrun --sdk iphonesimulator swiftc -sdk "$sdk" -target "$(uname -m)-apple-ios17.0-simulator" \
+              -swift-version 5 -O -whole-module-optimization -parse-as-library -module-name ReturnLedger Sources/*.swift -o "$app/ReturnLedger"
+          cp Resources/Info.plist Resources/*.png "$app/"
+          /usr/libexec/PlistBuddy -c 'Set :CFBundleSupportedPlatforms:0 iPhoneSimulator' "$app/Info.plist"
+          codesign --force --sign - "$app"
+
+      - name: Boot iPhone simulator
+        run: |
+          python3 <<'PYTHON'
+          import json, os, subprocess
+          runtimes = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"], timeout=30))["devices"]
+          devices = [d for key in sorted(runtimes, reverse=True) if ".iOS-" in key
+                     for d in runtimes[key] if d["name"].startswith("iPhone")]
+          selected = next((d for d in devices if d["name"] == "iPhone 17"), devices[0])
+          udid = selected["udid"]
+          if selected["state"] != "Booted":
+              subprocess.run(["xcrun", "simctl", "boot", udid], check=True, timeout=60)
+          subprocess.run(["xcrun", "simctl", "bootstatus", udid, "-b"], check=True, timeout=150)
+          with open(os.environ["GITHUB_ENV"], "a") as env:
+              env.write("LEDGER_SIMULATOR=" + udid + "\n")
+          PYTHON
+
+      - name: Capture the Overview and History states
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          xcrun simctl install "$LEDGER_SIMULATOR" "$RUNNER_TEMP/ReturnLedger.app"
+          container=$(xcrun simctl get_app_container "$LEDGER_SIMULATOR" com.returnledger.personal data)
+          python3 - "$container" <<'PYTHON'
+          import base64, datetime, json, pathlib, sys, uuid
+
+          utc = datetime.timezone.utc
+          now = datetime.datetime.now(utc)
+          def timestamp(value):
+              return value.timestamp() - 978307200
+
+          rates = {"sgdPerUSD": 1.30, "sgdPerCNY": 0.19}
+          positions = [("Moomoo", 60000), ("IBKR", 25000), ("OKX", 15000)]
+          flows = [
+              {"id": str(uuid.uuid4()), "date": timestamp(datetime.datetime(now.year - 1, 5, 1, 12, tzinfo=utc)),
+               "platform": platform, "kind": "deposit", "money": {"currency": "USD", "amount": value * 0.8},
+               "rates": rates, "note": "", "isInternal": False}
+              for platform, value in positions
+          ]
+          snapshots = [
+              {"id": str(uuid.uuid4()), "date": timestamp(date), "rates": rates,
+               "positions": [{"id": str(uuid.uuid4()), "platform": platform,
+                              "money": {"currency": "USD", "amount": round(value * fraction)}}
+                             for platform, value in positions]}
+              for date, fraction in [
+                  (datetime.datetime(now.year - 1, 12, 31, 19, tzinfo=utc), 0.92),
+                  (now - datetime.timedelta(days=8), 0.97),
+                  (now - datetime.timedelta(minutes=1), 1.0),
+              ]
+          ]
+          destination = pathlib.Path(sys.argv[1]) / "Library/Application Support/ReturnLedger/portfolio.json"
+          destination.parent.mkdir(parents=True, exist_ok=True)
+          icon = base64.b64encode(pathlib.Path("Resources/AppIcon60@3x.png").read_bytes()).decode()
+          destination.write_text(json.dumps(
+              {"version": 1, "currency": "USD", "flows": flows, "snapshots": snapshots,
+               "platformIcons": {"moomoo": icon, "ibkr": icon, "okx": icon}}))
+          PYTHON
+          xcrun simctl ui "$LEDGER_SIMULATOR" appearance dark
+          xcrun simctl launch "$LEDGER_SIMULATOR" com.returnledger.personal -hideFinancialValues NO
+          sleep 3
+          xcrun simctl io "$LEDGER_SIMULATOR" screenshot dist/Overview.png
+          xcrun simctl launch --terminate-running-process "$LEDGER_SIMULATOR" com.returnledger.personal -hideFinancialValues NO history-review
+          sleep 3
+          xcrun simctl io "$LEDGER_SIMULATOR" screenshot dist/History-AllTime.png
+          xcrun simctl launch --terminate-running-process "$LEDGER_SIMULATOR" com.returnledger.personal -hideFinancialValues YES history-review ytd-review
+          sleep 3
+          xcrun simctl io "$LEDGER_SIMULATOR" screenshot dist/History-YTD.png
+
+      - name: Upload simulator screenshots
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: Overview-and-History-simulator
+          path: dist/*.png
+          if-no-files-found: error
+          retention-days: 3
