@@ -184,6 +184,22 @@ struct PlatformGain: Identifiable {
     var gain: Decimal? { cash.gain(at: value) }
 }
 
+struct PlatformAllocation {
+    let total: Decimal
+    let hasNegativeBalances: Bool
+
+    init?(_ platforms: [PlatformGain]) {
+        let total = platforms.reduce(Decimal.zero) { $0 + $1.value }
+        guard total > 0 else { return nil }
+        self.total = total
+        hasNegativeBalances = platforms.contains { $0.value < 0 }
+    }
+
+    func share(for platform: PlatformGain) -> Decimal {
+        platform.value / total
+    }
+}
+
 struct Performance {
     struct TimeWeighted {
         var rate: Double

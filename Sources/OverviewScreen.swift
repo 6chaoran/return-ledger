@@ -15,6 +15,7 @@ struct OverviewScreen: View {
         let latest = portfolio.orderedSnapshots.last
         let engine = PerformanceEngine(portfolio: portfolio, currency: currency)
         let result = latest.map { engine.performance(at: $0) }
+        let platforms = latest.map { engine.platformGains(at: $0) } ?? []
         let cash = CashTotals(flows: portfolio.flows, currency: currency)
 
         CanvasPage {
@@ -38,7 +39,7 @@ struct OverviewScreen: View {
                 }
                 .accessibilityHint("Opens storage settings")
             }
-            balanceCard(latest: latest, result: result)
+            balanceCard(latest: latest, result: result, showsSnapshotButton: platforms.isEmpty)
 
             if let latest {
                 let pending = portfolio.flows.filter { !$0.isInternal && $0.date > latest.date }.count
@@ -52,12 +53,22 @@ struct OverviewScreen: View {
                     .font(.footnote)
                     .foregroundStyle(Theme.muted)
                 }
-                let gains = engine.platformGains(at: latest)
-                if !gains.isEmpty {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("Platform balances").font(.headline).accessibilityAddTraits(.isHeader)
-                        PlatformGainPanel(gains: gains, currency: currency, showsBalance: true)
+            }
+
+            if !platforms.isEmpty {
+                VStack(alignment: .leading, spacing: 10) {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 12) {
+                            platformHeading.fixedSize()
+                            Spacer(minLength: 0)
+                            snapshotButton.fixedSize()
+                        }
+                        VStack(alignment: .leading, spacing: 8) {
+                            platformHeading
+                            snapshotButton
+                        }
                     }
+                    PlatformBalancesPanel(platforms: platforms, currency: currency)
                 }
             }
 
@@ -104,7 +115,8 @@ struct OverviewScreen: View {
         .sheet(isPresented: $showMethods) { ReturnMethods() }
     }
 
-    private func balanceCard(latest: Snapshot?, result: Performance?) -> some View {
+    private func balanceCard(latest: Snapshot?, result: Performance?, showsSnapshotButton: Bool) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 24)
         VStack(alignment: .leading, spacing: 11) {
             Text("Portfolio value")
                 .font(.subheadline.weight(.medium))
@@ -123,20 +135,15 @@ struct OverviewScreen: View {
                     .font(.footnote)
                     .foregroundStyle(Theme.heroMuted)
                 if let gain = result.gain {
-                    Divider().overlay(Theme.heroLine).padding(.vertical, 4)
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 12) {
-                            Text("Gain / loss").foregroundStyle(Theme.heroMuted)
-                            Spacer()
-                            Text(currency.format(gain)).foregroundStyle(.white).monospacedDigit()
-                        }
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Gain / loss").foregroundStyle(Theme.heroMuted)
-                            Text(currency.format(gain)).foregroundStyle(.white).monospacedDigit()
-                        }
-                    }
-                    .font(.subheadline.weight(.medium))
-                    .accessibilityElement(children: .combine)
+                    let amount = signedGain(gain, currency: currency)
+                    Text(amount)
+                        .font(.subheadline.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(gain < 0 ? Theme.heroNegative : Theme.heroPositive)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Color.white.opacity(0.08), in: Capsule())
+                        .accessibilityLabel("Gain or loss \(amount)")
                 }
             } else {
                 Text("Save a snapshot to record what your investments are worth.")
@@ -144,16 +151,9 @@ struct OverviewScreen: View {
                     .foregroundStyle(Theme.heroMuted)
             }
 
-            Button(action: addSnapshot) {
-                Label("Take snapshot", systemImage: "camera")
-                    .font(.subheadline.weight(.semibold))
-                    .padding(.horizontal, 15)
-                    .frame(minHeight: 44)
-                    .foregroundStyle(Theme.hero)
-                    .background(Color(uiColor: .init(red: 0.84, green: 0.94, blue: 0.84, alpha: 1)), in: Capsule())
+            if showsSnapshotButton {
+                snapshotButton.padding(.top, 4)
             }
-            .buttonStyle(.plain)
-            .padding(.top, 4)
 
             if portfolio.flows.isEmpty {
                 Button(action: addFlow) { Label("Record a deposit", systemImage: "plus") }
@@ -164,7 +164,24 @@ struct OverviewScreen: View {
         }
         .padding(20)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.hero, in: RoundedRectangle(cornerRadius: 22))
+        .background(Theme.portfolioFill, in: shape)
+        .overlay(shape.strokeBorder(Theme.portfolioRim).allowsHitTesting(false))
+    }
+
+    private var platformHeading: some View {
+        Text("Platform balances").font(.headline).accessibilityAddTraits(.isHeader)
+    }
+
+    private var snapshotButton: some View {
+        Button(action: addSnapshot) {
+            Label("Take snapshot", systemImage: "camera")
+                .font(.subheadline.weight(.semibold))
+                .padding(.horizontal, 14)
+                .frame(minHeight: 44)
+                .foregroundStyle(Theme.hero)
+                .background(Theme.snapshotButton, in: Capsule())
+        }
+        .buttonStyle(.plain)
     }
 
     private func amountRow(_ title: String, value: Decimal, emphasized: Bool = false) -> some View {
@@ -200,53 +217,139 @@ struct OverviewScreen: View {
     }
 }
 
+private func signedGain(_ gain: Decimal, currency: Currency) -> String {
+    (gain > 0 ? "+" : "") + currency.format(gain)
+}
+
+private let missingGainMessage = "A platform needs a recorded deposit or incoming transfer to calculate gain or loss."
+
+private struct PlatformBalancesPanel: View {
+    let platforms: [PlatformGain]
+    let currency: Currency
+
+    var body: some View {
+        let allocation = PlatformAllocation(platforms)
+        Panel {
+            if let allocation {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Allocation").font(.footnote.weight(.semibold)).foregroundStyle(Theme.muted)
+                    if allocation.hasNegativeBalances {
+                        Text("Shares include negative balances in the net total.")
+                            .font(.footnote).foregroundStyle(Theme.muted)
+                    } else {
+                        allocationBar(allocation)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 13)
+                Divider().padding(.horizontal, 16)
+            }
+
+            ForEach(Array(platforms.enumerated()), id: \.element.id) { index, platform in
+                balanceRow(platform, index: index, allocation: allocation)
+                if platform.id != platforms.last?.id {
+                    Divider().padding(.horizontal, 16)
+                }
+            }
+        }
+        if platforms.contains(where: { $0.gain == nil }) {
+            Text(missingGainMessage).font(.footnote).foregroundStyle(Theme.muted)
+        }
+    }
+
+    private func allocationBar(_ allocation: PlatformAllocation) -> some View {
+        GeometryReader { geometry in
+            HStack(spacing: 0) {
+                ForEach(Array(platforms.enumerated()), id: \.element.id) { index, platform in
+                    color(at: index)
+                        .frame(width: geometry.size.width * CGFloat(allocation.share(for: platform).double))
+                }
+            }
+            .clipShape(Capsule())
+        }
+        .frame(height: 12)
+        .accessibilityHidden(true)
+    }
+
+    private func balanceRow(_ platform: PlatformGain, index: Int, allocation: PlatformAllocation?) -> some View {
+        let balance = currency.format(platform.value)
+        let amount = platform.gain.map { signedGain($0, currency: currency) }
+        let identity = VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 8) {
+                if allocation?.hasNegativeBalances == false {
+                    Circle().fill(color(at: index))
+                        .frame(width: 8, height: 8)
+                        .accessibilityHidden(true)
+                }
+                Text(platform.platform).fontWeight(.semibold)
+            }
+            if let allocation {
+                let share = allocation.share(for: platform).formatted(.percent.precision(.fractionLength(0...2)))
+                Text(share)
+                    .font(.footnote.monospacedDigit())
+                    .foregroundStyle(Theme.muted)
+                    .accessibilityLabel("Allocation \(share)")
+            }
+        }
+        let amounts = VStack(alignment: .trailing, spacing: 3) {
+            Text(balance).fontWeight(.semibold).accessibilityLabel("Balance \(balance)")
+            Text(amount ?? "—")
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(returnColor(platform.gain?.double))
+                .accessibilityLabel(amount.map { "Gain or loss \($0)" } ?? "Gain or loss unavailable")
+        }
+        .monospacedDigit()
+        .multilineTextAlignment(.trailing)
+
+        return ViewThatFits(in: .horizontal) {
+            HStack(alignment: .top, spacing: 12) {
+                identity.fixedSize(horizontal: true, vertical: false)
+                Spacer(minLength: 0)
+                amounts.fixedSize(horizontal: true, vertical: false)
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                identity
+                amounts.frame(maxWidth: .infinity, alignment: .trailing)
+            }
+        }
+        .font(.subheadline)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 13)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func color(at index: Int) -> Color {
+        Theme.allocationColors[index % Theme.allocationColors.count]
+    }
+}
+
 struct PlatformGainPanel: View {
     let gains: [PlatformGain]
     let currency: Currency
-    var showsBalance = false
 
     var body: some View {
         Panel {
             ForEach(gains) { platform in
                 let gain = platform.gain
-                let amount = gain.map { ($0 > 0 ? "+" : "") + currency.format($0) }
-                VStack(alignment: .leading, spacing: 4) {
-                    if showsBalance {
-                        let balance = currency.format(platform.value)
-                        LabeledContent(platform.platform) {
-                            Text(balance)
-                                .monospacedDigit()
-                                .accessibilityLabel("Balance \(balance)")
-                        }
-                        .fontWeight(.semibold)
-                    }
-                    LabeledContent {
-                        Text(amount ?? "—")
-                            .monospacedDigit()
-                            .foregroundStyle(returnColor(gain?.double))
-                            .accessibilityLabel(amount ?? "Gain or loss unavailable")
-                    } label: {
-                        if showsBalance {
-                            Text("Gain / loss").foregroundStyle(Theme.muted)
-                        } else {
-                            Text(platform.platform)
-                        }
-                    }
-                    .font(showsBalance ? .caption.weight(.medium) : .subheadline.weight(.medium))
+                let amount = gain.map { signedGain($0, currency: currency) }
+                LabeledContent {
+                    Text(amount ?? "—")
+                        .monospacedDigit()
+                        .foregroundStyle(returnColor(gain?.double))
+                        .accessibilityLabel(amount ?? "Gain or loss unavailable")
+                } label: {
+                    Text(platform.platform)
                 }
                 .font(.subheadline.weight(.medium))
                 .padding(.horizontal, 16)
                 .padding(.vertical, 13)
-                .accessibilityElement(children: .combine)
                 if platform.id != gains.last?.id {
                     Divider().padding(.horizontal, 16)
                 }
             }
         }
         if gains.contains(where: { $0.gain == nil }) {
-            Text("A platform needs a recorded deposit or incoming transfer to calculate gain or loss.")
-                .font(.footnote)
-                .foregroundStyle(Theme.muted)
+            Text(missingGainMessage).font(.footnote).foregroundStyle(Theme.muted)
         }
     }
 }

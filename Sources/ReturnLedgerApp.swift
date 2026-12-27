@@ -102,16 +102,38 @@ struct StoreAlert: ViewModifier {
 }
 
 enum Theme {
-    static let canvas = adaptive(light: 0xF4F3EE, dark: 0x151A18)
-    static let card = adaptive(light: 0xFFFFFF, dark: 0x222926)
-    static let border = adaptive(light: 0xE4E5DD, dark: 0x363F39)
+    static let canvas = adaptive(light: 0xF4F6F1, dark: 0x101A16)
+    static let card = adaptive(light: 0xFFFFFF, dark: 0x18251F)
+    static let border = adaptive(light: 0xDDE5DC, dark: 0x344840)
     static let muted = adaptive(light: 0x505D54, dark: 0xB5C1B8)
     static let accent = adaptive(light: 0x286044, dark: 0x9BDBB0)
     static let positive = adaptive(light: 0x256342, dark: 0xA1DAB2)
     static let negative = adaptive(light: 0x9D3B30, dark: 0xFFB0A3)
     static let hero = Color(uiColor: color(0x172F25))
     static let heroMuted = Color(uiColor: color(0xB9D0BF))
-    static let heroLine = Color(uiColor: color(0x456252))
+    static let heroPositive = Color(uiColor: color(0xB5EBC7))
+    static let heroNegative = Color(uiColor: color(0xFFB5AC))
+    static let snapshotButton = adaptive(light: 0xDCEFE1, dark: 0xBEE8CA)
+    static let portfolioFill = LinearGradient(
+        colors: [Color(uiColor: color(0x254D3A)), hero, Color(uiColor: color(0x142D23))],
+        startPoint: .topLeading, endPoint: .bottomTrailing
+    )
+    static let portfolioRim = LinearGradient(
+        colors: [heroPositive.opacity(0.38), heroPositive.opacity(0.10)],
+        startPoint: .topLeading, endPoint: .bottomTrailing
+    )
+    static let panelFill = LinearGradient(
+        colors: [adaptive(light: 0xFFFFFF, dark: 0x1D2E25), card],
+        startPoint: .topLeading, endPoint: .bottomTrailing
+    )
+    static let allocationColors = [
+        adaptive(light: 0x77BF98, dark: 0xB6E9C4),
+        adaptive(light: 0x278258, dark: 0x55C78E),
+        adaptive(light: 0x237A91, dark: 0x54B9CB),
+        adaptive(light: 0x6D62A2, dark: 0xA99BDE),
+        adaptive(light: 0xA0702C, dark: 0xDAB278),
+        adaptive(light: 0xA25580, dark: 0xD797B9)
+    ]
 
     private static func adaptive(light: UInt32, dark: UInt32) -> Color {
         Color(uiColor: UIColor { traits in color(traits.userInterfaceStyle == .dark ? dark : light) })
@@ -208,7 +230,7 @@ struct Panel<Content: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) { content }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Theme.card, in: RoundedRectangle(cornerRadius: 18))
+            .background(Theme.panelFill, in: RoundedRectangle(cornerRadius: 18))
             .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(Theme.border).allowsHitTesting(false))
     }
 }
