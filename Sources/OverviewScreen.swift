@@ -164,7 +164,7 @@ struct OverviewScreen: View {
         }
         .padding(20)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.portfolioFill, in: shape)
+        .background { shape.fill(Theme.portfolioFill).overlay { shape.fill(Theme.portfolioHighlight) } }
         .overlay(shape.strokeBorder(Theme.portfolioRim).allowsHitTesting(false))
     }
 

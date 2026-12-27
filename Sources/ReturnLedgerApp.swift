@@ -114,17 +114,32 @@ enum Theme {
     static let heroPositive = Color(uiColor: color(0xB5EBC7))
     static let heroNegative = Color(uiColor: color(0xFFB5AC))
     static let snapshotButton = adaptive(light: 0xDCEFE1, dark: 0xBEE8CA)
+    static let canvasFill = LinearGradient(
+        stops: [
+            .init(color: adaptive(light: 0xCEE9DD, dark: 0x1C3D30), location: 0),
+            .init(color: canvas, location: 0.70)
+        ],
+        startPoint: .topTrailing, endPoint: .bottomLeading
+    )
     static let portfolioFill = LinearGradient(
-        colors: [Color(uiColor: color(0x254D3A)), hero, Color(uiColor: color(0x142D23))],
+        colors: [Color(uiColor: color(0x305743)), hero, Color(uiColor: color(0x142D23))],
         startPoint: .topLeading, endPoint: .bottomTrailing
+    )
+    static let portfolioHighlight = RadialGradient(
+        colors: [heroPositive.opacity(0.19), .clear],
+        center: .topTrailing, startRadius: 0, endRadius: 185
     )
     static let portfolioRim = LinearGradient(
-        colors: [heroPositive.opacity(0.38), heroPositive.opacity(0.10)],
-        startPoint: .topLeading, endPoint: .bottomTrailing
+        colors: [heroPositive.opacity(0.65), heroPositive.opacity(0.14)],
+        startPoint: .topTrailing, endPoint: .bottomLeading
     )
-    static let panelFill = LinearGradient(
-        colors: [adaptive(light: 0xFFFFFF, dark: 0x1D2E25), card],
-        startPoint: .topLeading, endPoint: .bottomTrailing
+    static let glassTint = LinearGradient(
+        colors: [adaptive(light: 0xC8EFDD, dark: 0x2D5846).opacity(0.36), card.opacity(0.18)],
+        startPoint: .topTrailing, endPoint: .bottomLeading
+    )
+    static let glassRim = LinearGradient(
+        colors: [adaptive(light: 0xFFFFFF, dark: 0x719C87), adaptive(light: 0xAECFBE, dark: 0x31483E)],
+        startPoint: .topTrailing, endPoint: .bottomLeading
     )
     static let allocationColors = [
         adaptive(light: 0x77BF98, dark: 0xB6E9C4),
@@ -161,7 +176,7 @@ struct CanvasPage<Content: View>: View {
                 .padding(.bottom, 32)
                 .frame(maxWidth: .infinity)
         }
-        .background(Theme.canvas.ignoresSafeArea())
+        .background(Theme.canvasFill.ignoresSafeArea())
         .toolbarBackground(.visible, for: .tabBar)
         .toolbarBackground(Theme.card, for: .tabBar)
     }
@@ -230,8 +245,25 @@ struct Panel<Content: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) { content }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Theme.panelFill, in: RoundedRectangle(cornerRadius: 18))
-            .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(Theme.border).allowsHitTesting(false))
+            .modifier(FrostedCard())
+    }
+}
+
+struct FrostedCard: ViewModifier {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 18)
+        return content
+            .background {
+                if reduceTransparency {
+                    shape.fill(Theme.card)
+                } else {
+                    shape.fill(.thinMaterial).overlay { shape.fill(Theme.glassTint) }
+                }
+            }
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(Theme.glassRim).allowsHitTesting(false))
     }
 }
 

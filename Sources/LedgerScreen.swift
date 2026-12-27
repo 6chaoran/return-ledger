@@ -65,12 +65,25 @@ struct LedgerScreen: View {
                 .padding(20)
                 Spacer()
             } else {
-                List {
-                    Section {
+                VStack(spacing: 0) {
+                    HStack {
+                        Text("Platform / date")
+                        Spacer()
+                        Text("Amount (\(store.data.currency.rawValue))")
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Theme.muted)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    Divider()
+
+                    List {
                         ForEach(flows) { flow in
                             Button { edit(flow) } label: { flowRow(flow) }
                                 .buttonStyle(.plain)
-                                .listRowBackground(Theme.card)
+                                .listRowBackground(Color.clear)
+                                .listRowInsets(EdgeInsets(top: 0, leading: 14, bottom: 0, trailing: 14))
+                                .listRowSeparatorTint(Theme.border)
                                 .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                                     Button("Delete", role: .destructive) { toDelete = flow }
                                 }
@@ -79,25 +92,18 @@ struct LedgerScreen: View {
                                     Button("Delete", systemImage: "trash", role: .destructive) { toDelete = flow }
                                 }
                         }
-                    } header: {
-                        HStack {
-                            Text("Platform / date")
-                            Spacer()
-                            Text(store.data.currency.rawValue)
-                        }
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(Theme.muted)
-                        .textCase(nil)
                     }
+                    .listStyle(.plain)
+                    .scrollContentBackground(.hidden)
+                    .contentMargins(.top, 0, for: .scrollContent)
                 }
-                .frame(maxWidth: 716)
-                .listStyle(.insetGrouped)
-                .scrollContentBackground(.hidden)
-                .contentMargins(.top, 0, for: .scrollContent)
+                .modifier(FrostedCard())
+                .frame(maxWidth: 680)
+                .padding(.horizontal, 20)
             }
         }
         .frame(maxWidth: .infinity)
-        .background(Theme.canvas.ignoresSafeArea())
+        .background(Theme.canvasFill.ignoresSafeArea())
         .toolbarBackground(.visible, for: .tabBar)
         .toolbarBackground(Theme.card, for: .tabBar)
         .onChange(of: store.data.platforms) { _, platforms in
@@ -115,61 +121,41 @@ struct LedgerScreen: View {
 
     private func flowRow(_ flow: CashFlow) -> some View {
         let currency = store.data.currency
-        let converted = flow.value(in: currency)
-        let sign = flow.kind == .deposit ? "+" : "−"
-        return ViewThatFits(in: .horizontal) {
-            HStack(spacing: 12) {
-                flowIcon(flow)
-                flowLabel(flow)
-                Spacer(minLength: 0)
-                flowAmount(flow, sign: sign, converted: converted, currency: currency)
-            }
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 12) {
-                    flowIcon(flow)
-                    flowLabel(flow)
-                }
-                flowAmount(flow, sign: sign, converted: converted, currency: currency)
-            }
-        }
-        .padding(.vertical, 5)
-        .contentShape(Rectangle())
-        .accessibilityElement(children: .combine)
-    }
+        let platform = store.data.platformName(for: flow.platform.platformKey) ?? flow.platform
+        let direction = flow.isInternal ? "\(flow.kind.title), internal transfer" : flow.kind.title
+        let date = flow.date.formatted(date: .abbreviated, time: .omitted)
+        let amount = flow.signedValue(in: currency).formatted(.number.sign(strategy: .always()).precision(.fractionLength(2)))
+        let color = flow.kind == .deposit ? Theme.positive : Theme.negative
 
-    private func flowIcon(_ flow: CashFlow) -> some View {
-        Image(systemName: flow.kind.icon)
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(flow.kind == .deposit ? Theme.positive : Theme.negative)
-            .frame(width: 34, height: 34)
-            .background(Theme.canvas, in: Circle())
-            .accessibilityHidden(true)
-    }
+        return HStack(spacing: 9) {
+            Image(systemName: flow.isInternal ? "arrow.left.arrow.right" : flow.kind.icon)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(color)
+                .frame(width: 24, height: 24)
+                .background(color.opacity(0.12), in: Circle())
 
-    private func flowLabel(_ flow: CashFlow) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(store.data.platformName(for: flow.platform.platformKey) ?? flow.platform).font(.subheadline.weight(.semibold))
-            Text("\(flow.kind.title) · \(flow.date.formatted(date: .abbreviated, time: .omitted))")
+            Text(platform)
+                .font(.subheadline.weight(.semibold))
+                .truncationMode(.tail)
+                .frame(minWidth: 28, maxWidth: .infinity, alignment: .leading)
+
+            Text(flow.date, format: .dateTime.day().month(.abbreviated).year(.twoDigits))
                 .font(.caption)
                 .foregroundStyle(Theme.muted)
-            if flow.isInternal {
-                Text("Internal transfer").font(.caption).foregroundStyle(Theme.muted)
-            }
-        }
-    }
+                .minimumScaleFactor(0.72)
+                .layoutPriority(1)
 
-    private func flowAmount(_ flow: CashFlow, sign: String, converted: Decimal, currency: Currency) -> some View {
-        let secondary = flow.money.currency == currency ? flow.reportedAmounts?.first : flow.money
-        return VStack(alignment: .leading, spacing: 4) {
-            Text("\(sign)\(currency.format(converted))")
+            Text(amount)
                 .font(.subheadline.weight(.semibold))
                 .monospacedDigit()
-            if let secondary {
-                Text(secondary.currency.format(secondary.amount))
-                    .font(.caption)
-                    .monospacedDigit()
-                    .foregroundStyle(Theme.muted)
-            }
+                .minimumScaleFactor(0.65)
+                .layoutPriority(2)
         }
+        .lineLimit(1)
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(platform), \(direction), \(date)")
+        .accessibilityValue("\(currency.rawValue) \(amount)")
     }
 }

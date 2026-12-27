@@ -85,6 +85,17 @@ struct FlowEditor: View {
                     Text("Transaction")
                 }
 
+                if let recorded = existing?.reportedAmounts, !recorded.isEmpty {
+                    Section("Imported amounts") {
+                        ForEach(Array(recorded.enumerated()), id: \.offset) { _, money in
+                            LabeledContent(money.currency.rawValue) {
+                                Text(money.amount.formatted(.number.precision(.fractionLength(2))))
+                                    .monospacedDigit()
+                            }
+                        }
+                    }
+                }
+
                 Section {
                     Toggle("Internal transfer", isOn: $isInternal)
                 } footer: {
