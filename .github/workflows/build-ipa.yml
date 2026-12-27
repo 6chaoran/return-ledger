@@ -17,7 +17,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: 25cb1dc5fc9057d5cb49a3988325967a8ee1f84f
+          ref: 5fe76fc0f8fb8c159087b8ae9887b97fa34d8470
 
       - name: Select the iOS SDK
         run: |
@@ -176,7 +176,7 @@ jobs:
       - name: Upload verified assets to the release draft
         env:
           RUN_ID: ${{ github.run_id }}
-          SOURCE_SHA: 25cb1dc5fc9057d5cb49a3988325967a8ee1f84f
+          SOURCE_SHA: 5fe76fc0f8fb8c159087b8ae9887b97fa34d8470
         run: |
           test "$(gh release view v1.8.0 --json isDraft,targetCommitish --jq '.isDraft and (.targetCommitish == env.SOURCE_SHA)')" = true
           gh run download "$RUN_ID" --name ReturnLedger-IPA
@@ -193,7 +193,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          ref: 25cb1dc5fc9057d5cb49a3988325967a8ee1f84f
+          ref: 5fe76fc0f8fb8c159087b8ae9887b97fa34d8470
 
       - name: Build a simulator copy with selectable start screens
         run: |
