@@ -7,12 +7,13 @@ import UniformTypeIdentifiers
 struct PlatformAvatar: View {
     let data: Data?
     var size: CGFloat = 28
+    var imageInset: CGFloat = 0.08
 
     var body: some View {
         Group {
             if let data, let image = UIImage(data: data) {
                 Image(uiImage: image).resizable().scaledToFit()
-                    .padding(size * 0.08)
+                    .padding(size * imageInset)
             } else {
                 Image(systemName: "photo")
                     .font(.system(size: size * 0.43))

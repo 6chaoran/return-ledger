@@ -172,12 +172,12 @@ struct CashTotals: Equatable {
     var withdrawals: Decimal = 0
     var net: Decimal { deposits - withdrawals }
 
-    func gain(at value: Decimal) -> Decimal? {
-        deposits > 0 ? value - net : nil
+    func gain(at value: Decimal, openingBalance: Decimal = 0) -> Decimal? {
+        openingBalance + deposits > 0 ? value - openingBalance - net : nil
     }
 
-    func simpleReturn(at value: Decimal) -> Double? {
-        gain(at: value).map { ($0 / deposits).double }
+    func simpleReturn(at value: Decimal, openingBalance: Decimal = 0) -> Double? {
+        gain(at: value, openingBalance: openingBalance).map { ($0 / (openingBalance + deposits)).double }
     }
 
     init(flows: [CashFlow], currency: Currency, includingInternal: Bool = false) {
@@ -224,13 +224,21 @@ struct Performance {
 
     var value: Decimal
     var cash: CashTotals
-    var gain: Decimal? { cash.gain(at: value) }
+    var openingBalance: Decimal? = 0
+    var gain: Decimal? { openingBalance.flatMap { cash.gain(at: value, openingBalance: $0) } }
     var simple: Double?
     var timeWeighted: TimeWeighted?
     var annualizedMoneyWeighted: Double?
 }
 
 struct PerformanceEngine {
+    struct Opening {
+        var date: Date
+        var balance: Decimal?
+        var isEstimated: Bool = false
+        var isPostFlow: Bool = false
+    }
+
     private struct Event {
         var date: Date
         var amount: Decimal
@@ -262,38 +270,78 @@ struct PerformanceEngine {
         }.sorted { $0.platform.localizedStandardCompare($1.platform) == .orderedAscending }
     }
 
-    func performance(at snapshot: Snapshot, calendar: Calendar = .current) -> Performance {
-        let flows = portfolio.flows.filter { !$0.isInternal && $0.date <= snapshot.date }
+    func opening(at start: Date) -> Opening {
+        let flows = portfolio.flows.filter { !$0.isInternal && $0.date <= start }
+        let snapshot = portfolio.snapshots.filter { $0.date <= start }.max { $0.date < $1.date }
+        var mark = snapshot.map { Mark(date: $0.date, value: $0.value(in: currency)) }
+        let laterFlows = flows.filter { flow in mark.map { $0.date < flow.date } ?? true }
+        for (date, group) in Dictionary(grouping: laterFlows, by: \.date) {
+            if (mark.map { $0.date < date } ?? true), let value = postFlowValue(group) {
+                mark = Mark(date: date, value: value)
+            }
+        }
+        guard let mark else {
+            return Opening(date: start, balance: flows.contains { $0.date < start } ? nil : 0)
+        }
+        if mark.date == start {
+            return Opening(date: start, balance: mark.value, isPostFlow: true)
+        }
+
+        // Carry the last known value to the boundary, adjusting for intervening cash flows.
+        let netFlow = laterFlows.filter { $0.date > mark.date && $0.date < start }
+            .reduce(Decimal.zero) { $0 + $1.signedValue(in: currency) }
+        return Opening(date: start, balance: mark.value + netFlow, isEstimated: true)
+    }
+
+    func performance(at snapshot: Snapshot, opening: Opening? = nil, calendar: Calendar = .current) -> Performance {
+        let flows = portfolio.flows.filter { flow in
+            guard !flow.isInternal, flow.date <= snapshot.date else { return false }
+            guard let opening else { return true }
+            return opening.isPostFlow ? flow.date > opening.date : flow.date >= opening.date
+        }
         let value = snapshot.value(in: currency)
         let totals = CashTotals(flows: flows, currency: currency)
-        let simple = totals.simpleReturn(at: value)
-        let events = Dictionary(grouping: flows, by: \.date).map { date, flows in
-            Event(date: date, amount: flows.reduce(Decimal(0)) { $0 + $1.signedValue(in: currency) })
-        }.sorted { $0.date < $1.date }
+        if let opening, opening.balance == nil {
+            return Performance(value: value, cash: totals, openingBalance: nil)
+        }
+        let balance = opening?.balance ?? 0
+        var amounts = Dictionary(grouping: flows, by: \.date).mapValues { flows in
+            flows.reduce(Decimal.zero) { $0 + $1.signedValue(in: currency) }
+        }
+        if let opening, balance != 0 {
+            amounts[opening.date, default: 0] += balance
+        }
+        let events = amounts.map { Event(date: $0.key, amount: $0.value) }.sorted { $0.date < $1.date }
 
         return Performance(
             value: value,
             cash: totals,
-            simple: simple,
-            timeWeighted: timeWeighted(at: snapshot, flows: flows, events: events),
+            openingBalance: balance,
+            simple: totals.simpleReturn(at: value, openingBalance: balance),
+            timeWeighted: timeWeighted(at: snapshot, flows: flows, events: events,
+                                       isOpeningEstimated: opening?.isEstimated == true),
             annualizedMoneyWeighted: moneyWeighted(end: Mark(date: snapshot.date, value: value),
                                                    events: events, calendar: calendar)
         )
     }
 
-    private func timeWeighted(at snapshot: Snapshot, flows: [CashFlow], events: [Event]) -> Performance.TimeWeighted? {
+    private func postFlowValue(_ flows: [CashFlow]) -> Decimal? {
+        let marks = flows.compactMap { $0.valueAfterFlow?.value(in: currency, using: $0.rates) }
+        guard marks.count == flows.count, let value = marks.first, marks.allSatisfy({ $0 == value }) else { return nil }
+        return value
+    }
+
+    private func timeWeighted(at snapshot: Snapshot, flows: [CashFlow], events: [Event],
+                              isOpeningEstimated: Bool) -> Performance.TimeWeighted? {
         guard let opening = events.first, opening.amount > 0, opening.date < snapshot.date else { return nil }
 
         // A snapshot and any cash flows in the same minute are treated as a post-flow valuation.
         // An inline valuation must be unambiguous if multiple flows share the minute.
         var values: [Date: Decimal] = [:]
         for (date, group) in Dictionary(grouping: flows, by: \.date) {
-            let marks = group.compactMap { $0.valueAfterFlow?.value(in: currency, using: $0.rates) }
-            if marks.count == group.count, let value = marks.first, marks.allSatisfy({ $0 == value }) {
-                values[date] = value
-            }
+            values[date] = postFlowValue(group)
         }
-        for stored in portfolio.snapshots where stored.date <= snapshot.date {
+        for stored in portfolio.snapshots where stored.date >= opening.date && stored.date <= snapshot.date {
             values[stored.date] = stored.value(in: currency)
         }
         values[snapshot.date] = snapshot.value(in: currency)
@@ -302,7 +350,7 @@ struct PerformanceEngine {
             .map { Mark(date: $0.key, value: $0.value) }.sorted { $0.date < $1.date }
 
         var growth = 1.0
-        var estimated = false
+        var estimated = isOpeningEstimated
         var eventIndex = 1
         var measuredPeriod = false
 

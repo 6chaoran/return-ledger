@@ -89,19 +89,41 @@ struct HistoryScreen: View {
         Theme.accent, .blue, .orange, .purple, .teal, .pink, .indigo, .brown
     ]
 
+    private struct Query: Equatable {
+        let portfolio: Portfolio
+        let interval: DateInterval?
+        let calendar: Calendar
+    }
+
+    private struct History {
+        let query: Query
+        let points: [HistoryPoint]
+        let opening: PerformanceEngine.Opening?
+    }
+
     @EnvironmentObject private var store: PortfolioStore
+    @Environment(\.timeZone) private var timeZone
     @State private var metric = HistoryMetric.value
+    @State private var range = HistoryRange.allTime
     @State private var selection: Date?
     @State private var selectedPlatforms: Set<String> = []
     @State private var gainSnapshotID: UUID?
     @State private var toDelete: Snapshot?
-    @State private var history: (portfolio: Portfolio, points: [HistoryPoint])?
+    @State private var history: History?
     @Binding var hidesFinancialValues: Bool
     var add: () -> Void
     var edit: (Snapshot) -> Void
 
     var body: some View {
         let portfolio = store.data
+        let today = Date.now
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let ranges = HistoryRange.options(for: portfolio, today: today, calendar: calendar)
+        let activeRange = ranges.contains(range) ? range : .allTime
+        let query = Query(portfolio: portfolio, interval: activeRange.interval(today: today, calendar: calendar),
+                          calendar: calendar)
+        let current = history.flatMap { $0.query == query ? $0 : nil }
         CanvasPage {
             PageHeader(title: "History") {
                 CurrencyPicker()
@@ -118,34 +140,39 @@ struct HistoryScreen: View {
                 Button(action: add) { Label("Take snapshot", systemImage: "camera") }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.large)
-            } else if let history, history.portfolio == portfolio {
-                let points = history.points
-                performanceChart(points, portfolio: portfolio)
-                platformHistory(points, portfolio: portfolio)
+            } else {
+                performanceChart(current, portfolio: portfolio, ranges: ranges, activeRange: activeRange)
+                if let points = current?.points, !points.isEmpty {
+                    platformHistory(points, portfolio: portfolio)
 
-                Text("Snapshots").font(.headline).accessibilityAddTraits(.isHeader)
-                Panel {
-                    ForEach(points.reversed()) { point in
-                        Button { edit(point.snapshot) } label: {
-                            snapshotRow(point, currency: portfolio.currency)
-                        }
-                        .buttonStyle(.plain)
-                        .contextMenu {
-                            Button("Edit", systemImage: "pencil") { edit(point.snapshot) }
-                            Button("Delete", systemImage: "trash", role: .destructive) { toDelete = point.snapshot }
-                        }
-                        if point.id != points.first?.id {
-                            Divider().padding(.horizontal, 16)
+                    Text("Snapshots").font(.headline).accessibilityAddTraits(.isHeader)
+                    Panel {
+                        ForEach(points.reversed()) { point in
+                            Button { edit(point.snapshot) } label: {
+                                snapshotRow(point, currency: portfolio.currency)
+                            }
+                            .buttonStyle(.plain)
+                            .contextMenu {
+                                Button("Edit", systemImage: "pencil") { edit(point.snapshot) }
+                                Button("Delete", systemImage: "trash", role: .destructive) { toDelete = point.snapshot }
+                            }
+                            if point.id != points.first?.id {
+                                Divider().padding(.horizontal, 16)
+                            }
                         }
                     }
                 }
-            } else {
-                ProgressView("Calculating returns")
-                    .frame(maxWidth: .infinity, minHeight: 132)
             }
         }
-        .task(id: portfolio) { await calculateHistory(for: portfolio) }
+        .task(id: query) { await calculateHistory(for: query) }
         .onChange(of: metric) { _, _ in selection = nil }
+        .onChange(of: ranges) { _, values in
+            if !values.contains(range) { range = .allTime }
+        }
+        .onChange(of: query.interval) { _, _ in
+            selection = nil
+            gainSnapshotID = nil
+        }
         .confirmationDialog("Delete snapshot?", isPresented: Binding(
             get: { toDelete != nil },
             set: { if !$0 { toDelete = nil } }
@@ -188,32 +215,40 @@ struct HistoryScreen: View {
         }
     }
 
-    private func calculateHistory(for portfolio: Portfolio) async {
+    private func calculateHistory(for query: Query) async {
         let job = Task.detached(priority: .userInitiated) {
+            let portfolio = query.portfolio
             let engine = PerformanceEngine(portfolio: portfolio, currency: portfolio.currency)
+            let opening = query.interval.map { engine.opening(at: $0.start) }
             var points: [HistoryPoint] = []
             for snapshot in portfolio.orderedSnapshots {
                 try Task.checkCancellation()
+                if let interval = query.interval {
+                    if snapshot.date < interval.start { continue }
+                    if snapshot.date >= interval.end { break }
+                }
                 points.append(HistoryPoint(
                     snapshot: snapshot,
-                    result: engine.performance(at: snapshot),
+                    result: engine.performance(at: snapshot, opening: opening, calendar: query.calendar),
                     platformValues: snapshot.platformValues(in: portfolio.currency)
                 ))
             }
-            return points
+            return History(query: query, points: points, opening: opening)
         }
         await withTaskCancellationHandler {
-            if let points = try? await job.value, !Task.isCancelled {
-                history = (portfolio, points)
+            if let result = try? await job.value, !Task.isCancelled {
+                history = result
             }
         } onCancel: {
             job.cancel()
         }
     }
 
-    private func performanceChart(_ points: [HistoryPoint], portfolio: Portfolio) -> some View {
+    private func performanceChart(_ history: History?, portfolio: Portfolio, ranges: [HistoryRange],
+                                  activeRange: HistoryRange) -> some View {
+        let points = history?.points ?? []
         let currency = portfolio.currency
-        let choices = metric == .value ? platformChoices(points, names: portfolio.platforms) : []
+        let choices = metric == .value ? platformChoices(portfolio) : []
         let platforms = choices.filter { selectedPlatforms.contains($0.id) }
         let plot = platforms.isEmpty
             ? PlotPoint.series(points) { metric.number($0.result) }
@@ -236,16 +271,21 @@ struct HistoryScreen: View {
                 }
                 .pickerStyle(.segmented)
 
-                if hidesFinancialValues && metric == .value {
+                chartControls(choices, selected: platforms.count, ranges: ranges, activeRange: activeRange)
+
+                if history == nil {
+                    ProgressView("Calculating returns")
+                        .frame(maxWidth: .infinity, minHeight: 132)
+                } else if points.isEmpty {
+                    chartMessage("No snapshots in this range.")
+                } else if hidesFinancialValues && metric == .value {
                     Label("Amounts hidden", systemImage: "eye.slash")
                         .font(.subheadline)
                         .foregroundStyle(Theme.muted)
                         .frame(maxWidth: .infinity, minHeight: 120, alignment: .leading)
+                } else if metric != .value, let opening = history?.opening, opening.balance == nil {
+                    chartMessage("A valuation at or before this range is needed to calculate its return.")
                 } else {
-                    if !choices.isEmpty {
-                        platformMenu(choices, selected: platforms.count)
-                    }
-
                     Text(title).font(.subheadline.weight(.medium)).foregroundStyle(Theme.muted)
                     if let headline {
                         if platforms.isEmpty {
@@ -266,13 +306,14 @@ struct HistoryScreen: View {
                     if let first = timeline.first?.date, let last = timeline.last?.date, !plot.isEmpty {
                         chart(plot, platforms: platforms, cursor: cursor, first: first, last: last, title: title)
                     } else {
-                        Text(platforms.isEmpty ? "There is no calculable return in this history yet."
-                                               : "No recorded balances for the selected platforms.")
-                            .font(.subheadline)
-                            .foregroundStyle(Theme.muted)
-                            .frame(maxWidth: .infinity, minHeight: 120, alignment: .leading)
+                        chartMessage(platforms.isEmpty ? "There is no calculable return in this range yet."
+                                                       : "No recorded balances for the selected platforms.")
                     }
 
+                    if metric != .value && history?.opening?.isEstimated == true {
+                        Text("Opening balance estimated from the last available valuation.")
+                            .font(.caption).foregroundStyle(Theme.muted)
+                    }
                     if let subtitle = metric.subtitle,
                        metric != .timeWeighted || points.contains(where: { $0.result.timeWeighted?.estimated == true }) {
                         Text(subtitle).font(.caption).foregroundStyle(Theme.muted)
@@ -283,9 +324,55 @@ struct HistoryScreen: View {
         }
     }
 
-    private func platformChoices(_ points: [HistoryPoint], names: [String]) -> [ChartPlatform] {
-        let recorded = Set(points.flatMap { $0.platformValues.keys })
-        return names.filter { recorded.contains($0.platformKey) }.enumerated().map { index, name in
+    private func chartMessage(_ message: String) -> some View {
+        Text(message)
+            .font(.subheadline)
+            .foregroundStyle(Theme.muted)
+            .frame(maxWidth: .infinity, minHeight: 120, alignment: .leading)
+    }
+
+    private func chartControls(_ choices: [ChartPlatform], selected: Int, ranges: [HistoryRange],
+                               activeRange: HistoryRange) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) {
+                if !choices.isEmpty { platformMenu(choices, selected: selected).fixedSize() }
+                Spacer(minLength: 0)
+                rangeMenu(ranges, activeRange: activeRange).fixedSize()
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                if !choices.isEmpty { platformMenu(choices, selected: selected) }
+                rangeMenu(ranges, activeRange: activeRange).frame(maxWidth: .infinity, alignment: .trailing)
+            }
+        }
+    }
+
+    private func rangeMenu(_ ranges: [HistoryRange], activeRange: HistoryRange) -> some View {
+        Menu {
+            ForEach(ranges) { option in
+                Button { range = option } label: {
+                    if option == activeRange { Label(option.title, systemImage: "checkmark") }
+                    else { Text(option.title) }
+                }
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Text(activeRange.title)
+                Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
+            }
+            .font(.footnote.weight(.semibold))
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .overlay { Capsule().strokeBorder(Theme.accent.opacity(0.6)) }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel("History time range")
+        .accessibilityValue(activeRange.title)
+    }
+
+    private func platformChoices(_ portfolio: Portfolio) -> [ChartPlatform] {
+        let recorded = Set(portfolio.snapshots.flatMap { $0.positions.map { $0.platform.platformKey } })
+        return portfolio.platforms.filter { recorded.contains($0.platformKey) }.enumerated().map { index, name in
             ChartPlatform(name: name, color: Self.platformColors[index % Self.platformColors.count])
         }
     }

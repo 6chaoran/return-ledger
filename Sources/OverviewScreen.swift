@@ -267,6 +267,7 @@ private struct ReturnBadge: View {
 
 private struct PlatformBalancesPanel: View {
     private typealias Entry = (offset: Int, element: PlatformGain)
+    @ScaledMetric(relativeTo: .subheadline) private var iconSize: CGFloat = 64
 
     let platforms: [PlatformGain]
     let icons: [String: Data]
@@ -327,16 +328,16 @@ private struct PlatformBalancesPanel: View {
         let dot = Circle().fill(color(at: index))
             .frame(width: 8, height: 8)
             .accessibilityHidden(true)
-        let identity = HStack(spacing: 8) {
+        let identity = HStack(spacing: showsIcons ? 12 : 8) {
             if let icon = icons[platform.id] {
-                PlatformAvatar(data: icon)
+                PlatformAvatar(data: icon, size: iconSize, imageInset: 0)
                     .overlay(alignment: .bottomTrailing) {
-                        if showsAllocationColor { dot }
+                        if showsAllocationColor { dot.padding(1) }
                     }
             } else if showsAllocationColor {
-                dot.frame(width: showsIcons ? 28 : 8)
+                dot.frame(width: showsIcons ? iconSize : 8, height: showsIcons ? iconSize : 8)
             } else if showsIcons {
-                Color.clear.frame(width: 28, height: 28)
+                Color.clear.frame(width: iconSize, height: iconSize)
             }
             VStack(alignment: .leading, spacing: 3) {
                 Text(platform.platform).fontWeight(.semibold)
@@ -359,7 +360,7 @@ private struct PlatformBalancesPanel: View {
         .multilineTextAlignment(.trailing)
 
         return ViewThatFits(in: .horizontal) {
-            HStack(alignment: .top, spacing: 12) {
+            HStack(alignment: showsIcons ? .center : .top, spacing: 12) {
                 identity.fixedSize(horizontal: true, vertical: false)
                 Spacer(minLength: 0)
                 amounts.fixedSize(horizontal: true, vertical: false)
@@ -371,7 +372,7 @@ private struct PlatformBalancesPanel: View {
         }
         .font(.subheadline)
         .padding(.horizontal, 16)
-        .padding(.vertical, 13)
+        .padding(.vertical, showsIcons ? iconSize / 8 : 13)
         .accessibilityElement(children: .combine)
     }
 
