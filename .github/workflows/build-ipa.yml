@@ -8,7 +8,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 15
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
@@ -17,6 +17,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: a832996c07df8e10f94a110122a8a711d996c089
 
       - name: Select the iOS SDK
         run: |
@@ -51,3 +52,108 @@ jobs:
             dist/ReturnLedger.ipa.sha256
           if-no-files-found: error
           retention-days: 14
+
+  upload-release:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_REPO: ${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Upload verified assets to the release draft
+        env:
+          RUN_ID: ${{ github.run_id }}
+          SOURCE_SHA: a832996c07df8e10f94a110122a8a711d996c089
+        run: |
+          test "$(gh release view v1.5.1 --json isDraft,targetCommitish --jq '.isDraft and (.targetCommitish == env.SOURCE_SHA)')" = true
+          gh run download "$RUN_ID" --name ReturnLedger-IPA
+          sha256sum -c ReturnLedger.ipa.sha256
+          gh release upload v1.5.1 ReturnLedger.ipa ReturnLedger.ipa.sha256
+
+  simulator-review:
+    runs-on: macos-26
+    timeout-minutes: 7
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+    steps:
+      - name: Check out release source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: a832996c07df8e10f94a110122a8a711d996c089
+
+      - name: Build a simulator copy that opens on Ledger
+        run: |
+          app="$RUNNER_TEMP/ReturnLedger.app"
+          mkdir -p "$app"
+          sed -i '' 's/var tab = PortfolioTab.overview/var tab = PortfolioTab.ledger/' Sources/ReturnLedgerApp.swift
+          sdk=$(xcrun --sdk iphonesimulator --show-sdk-path)
+          xcrun --sdk iphonesimulator swiftc -sdk "$sdk" -target "$(uname -m)-apple-ios17.0-simulator" \
+              -swift-version 5 -O -whole-module-optimization -parse-as-library -module-name ReturnLedger Sources/*.swift -o "$app/ReturnLedger"
+          cp Resources/Info.plist Resources/*.png "$app/"
+          /usr/libexec/PlistBuddy -c 'Set :CFBundleSupportedPlatforms:0 iPhoneSimulator' "$app/Info.plist"
+          codesign --force --sign - "$app"
+
+      - name: Boot iPhone simulator
+        run: |
+          python3 <<'PYTHON'
+          import json, os, subprocess
+          runtimes = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"], timeout=30))["devices"]
+          devices = [d for key in sorted(runtimes, reverse=True) if ".iOS-" in key
+                     for d in runtimes[key] if d["name"].startswith("iPhone")]
+          selected = next((d for d in devices if d["name"] == "iPhone 17"), devices[0])
+          udid = selected["udid"]
+          if selected["state"] != "Booted":
+              subprocess.run(["xcrun", "simctl", "boot", udid], check=True, timeout=60)
+          subprocess.run(["xcrun", "simctl", "bootstatus", udid, "-b"], check=True, timeout=150)
+          with open(os.environ["GITHUB_ENV"], "a") as env:
+              env.write("LEDGER_SIMULATOR=" + udid + "\n")
+          PYTHON
+
+      - name: Capture Ledger in light and dark appearances
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          xcrun simctl install "$LEDGER_SIMULATOR" "$RUNNER_TEMP/ReturnLedger.app"
+          container=$(xcrun simctl get_app_container "$LEDGER_SIMULATOR" com.returnledger.personal data)
+          python3 - "$container" <<'PYTHON'
+          import json, pathlib, sys, time, uuid
+          now = time.time() - 978307200
+          rates = {"sgdPerUSD": 1.30, "sgdPerCNY": 0.19}
+          rows = [
+              ("Moomoo", "withdrawal", 10000, 7713.90),
+              ("StashAway", "deposit", 4000, 3101.33),
+              ("Endowus", "deposit", 1000, 781.25),
+              ("OKX", "withdrawal", 21467.45, 16771.45),
+              ("IBKR", "deposit", 30000, 23439.83),
+              ("A platform with a deliberately long account name", "deposit", 1234567.89, 923456.78),
+          ]
+          flows = [
+              {"id": str(uuid.uuid4()), "date": now-86400*(index+1), "platform": platform, "kind": kind,
+               "money": {"currency": "SGD", "amount": original}, "rates": rates,
+               "reportedAmounts": [{"currency": "USD", "amount": converted}], "note": "", "isInternal": index == 4}
+              for index, (platform, kind, original, converted) in enumerate(rows)
+          ]
+          destination = pathlib.Path(sys.argv[1]) / "Library/Application Support/ReturnLedger/portfolio.json"
+          destination.parent.mkdir(parents=True, exist_ok=True)
+          destination.write_text(json.dumps({"version": 1, "currency": "USD", "flows": flows, "snapshots": []}))
+          PYTHON
+          xcrun simctl ui "$LEDGER_SIMULATOR" appearance light
+          xcrun simctl launch "$LEDGER_SIMULATOR" com.returnledger.personal
+          sleep 4
+          xcrun simctl io "$LEDGER_SIMULATOR" screenshot dist/Ledger-light.png
+          xcrun simctl ui "$LEDGER_SIMULATOR" appearance dark
+          sleep 3
+          xcrun simctl io "$LEDGER_SIMULATOR" screenshot dist/Ledger-dark.png
+
+      - name: Upload Ledger screenshots
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: Ledger-simulator
+          path: dist/Ledger-*.png
+          if-no-files-found: error
+          retention-days: 3
