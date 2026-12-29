@@ -177,6 +177,36 @@ final class PortfolioStore: ObservableObject {
         update { $0.setPlatformIcon(icon, for: name) }
     }
 
+    func saveAssetType(named input: String, replacing type: AssetType? = nil) -> Bool {
+        let name = AssetType.cleanName(input)
+        guard !name.isEmpty, name.count <= 80 else { return false }
+        if let type, type.builtIn != nil || data.assetType(for: type.id) != type {
+            error = "This asset type has changed. Reopen it before editing."
+            return false
+        }
+        guard !data.assetTypes.contains(where: {
+            $0.id != type?.id && $0.name.compare(name, options: [.caseInsensitive, .widthInsensitive]) == .orderedSame
+        }) else {
+            error = "An asset type with this name already exists."
+            return false
+        }
+        return update { $0.saveAssetType(AssetType(id: type?.id ?? UUID().uuidString, name: name)) }
+    }
+
+    func archiveAssetType(_ id: String, archived: Bool) {
+        guard id != AssetType.defaultID, data.assetType(for: id) != nil else { return }
+        update { $0.archiveAssetType(id, archived: archived) }
+    }
+
+    func setAssetIcon(_ icon: Data?, for id: String) {
+        guard data.assetType(for: id) != nil else {
+            error = "This asset type is no longer in the current portfolio."
+            return
+        }
+        guard icon != data.assetIcon(for: id) else { return }
+        update { $0.setAssetIcon(icon, for: id) }
+    }
+
     func setCurrency(_ currency: Currency) {
         guard data.currency != currency else { return }
         update { $0.currency = currency }
@@ -190,7 +220,8 @@ final class PortfolioStore: ObservableObject {
         return updateRecord(flow, replacing: previous, at: \.flows)
     }
 
-    func save(_ snapshot: Snapshot, replacing previous: Snapshot? = nil) -> Bool {
+    func save(_ snapshot: Snapshot, replacing previous: Snapshot? = nil,
+              remembering assetTypes: [String: [String]] = [:]) -> Bool {
         guard snapshot.positions.allSatisfy({ data.platformName(for: $0.platform.platformKey) != nil }) else {
             error = "Choose a saved platform for each balance."
             return false
@@ -199,7 +230,16 @@ final class PortfolioStore: ObservableObject {
             error = "A snapshot already exists for this minute. Open it to update its balances."
             return false
         }
-        return updateRecord(snapshot, replacing: previous, at: \.snapshots)
+        let knownAssets = Set(data.assetTypes.map(\.id))
+        guard snapshot.positions.allSatisfy({ position in
+            position.allocation.allSatisfy { knownAssets.contains($0.typeID) }
+        }) else {
+            error = "An asset type is no longer available. Reopen this snapshot before editing."
+            return false
+        }
+        return updateRecord(snapshot, replacing: previous, at: \.snapshots) { portfolio in
+            for (platform, types) in assetTypes { portfolio.rememberAssetTypes(types, for: platform) }
+        }
     }
 
     func delete(_ flow: CashFlow) {
@@ -211,7 +251,8 @@ final class PortfolioStore: ObservableObject {
     }
 
     private func updateRecord<Record: Equatable & Identifiable>(
-        _ record: Record, replacing previous: Record?, at keyPath: WritableKeyPath<Portfolio, [Record]>
+        _ record: Record, replacing previous: Record?, at keyPath: WritableKeyPath<Portfolio, [Record]>,
+        alongside: (inout Portfolio) -> Void = { _ in }
     ) -> Bool {
         let index = data[keyPath: keyPath].firstIndex { $0.id == record.id }
         guard index.map({ data[keyPath: keyPath][$0] }) == previous else {
@@ -224,6 +265,7 @@ final class PortfolioStore: ObservableObject {
             } else {
                 $0[keyPath: keyPath].append(record)
             }
+            alongside(&$0)
         }
     }
 
@@ -245,6 +287,7 @@ final class PortfolioStore: ObservableObject {
         }
         var updated = data
         edit(&updated)
+        updated.upgradeForAssetsIfNeeded()
         do {
             if let cloudLocation {
                 try cloudLocation.access { try $0.save(updated, replacing: persisted) }

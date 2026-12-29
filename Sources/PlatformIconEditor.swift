@@ -10,14 +10,27 @@ struct PlatformAvatar: View {
     var imageInset: CGFloat = 0.08
 
     var body: some View {
+        LedgerAvatar(data: data, size: size, imageInset: imageInset) {
+            Image(systemName: "photo")
+                .font(.system(size: size * 0.43))
+                .foregroundStyle(Theme.muted)
+        }
+    }
+}
+
+struct LedgerAvatar<Fallback: View>: View {
+    let data: Data?
+    let size: CGFloat
+    let imageInset: CGFloat
+    @ViewBuilder var fallback: () -> Fallback
+
+    var body: some View {
         Group {
             if let data, let image = UIImage(data: data) {
                 Image(uiImage: image).resizable().scaledToFit()
                     .padding(size * imageInset)
             } else {
-                Image(systemName: "photo")
-                    .font(.system(size: size * 0.43))
-                    .foregroundStyle(Theme.muted)
+                fallback()
             }
         }
         .frame(width: size, height: size)
@@ -29,31 +42,50 @@ struct PlatformAvatar: View {
 
 struct PlatformIconEditor: View {
     @EnvironmentObject private var store: PortfolioStore
+    let platform: String
+
+    var body: some View {
+        let icon = store.data.platformIcon(for: platform)
+        LedgerIconEditor(title: "Platform icon", name: platform, hasCustomIcon: icon != nil,
+                         changeIcon: { store.setPlatformIcon($0, for: platform) }) {
+            PlatformAvatar(data: icon, size: 56)
+        }
+    }
+}
+
+struct LedgerIconEditor<Preview: View>: View {
+    @EnvironmentObject private var store: PortfolioStore
     @State private var photo: PhotosPickerItem?
     @State private var pickingFile = false
     @State private var pickedFile: URL?
     @State private var importTask: Task<Void, Never>?
     @State private var importError: String?
 
-    let platform: String
+    let title: String
+    let name: String
+    let hasCustomIcon: Bool
+    var hasBuiltInIcon = false
+    let changeIcon: (Data?) -> Void
+    @ViewBuilder var preview: () -> Preview
 
     var body: some View {
-        let icon = store.data.platformIcon(for: platform)
         Form {
             Section {
                 HStack(spacing: 14) {
-                    PlatformAvatar(data: icon, size: 56)
-                    Text(platform).font(.headline)
+                    preview()
+                    Text(name).font(.headline)
                 }
             }
-            Section("Platform icon") {
+            Section(title) {
                 PhotosPicker(selection: $photo, matching: .images) {
                     Label("Choose from Photos", systemImage: "photo.on.rectangle")
                 }
                 Button("Choose from Files", systemImage: "folder") { pickingFile = true }
-                if icon != nil {
-                    Button("Remove icon", systemImage: "trash", role: .destructive) {
-                        store.setPlatformIcon(nil, for: platform)
+                if hasCustomIcon {
+                    if hasBuiltInIcon {
+                        Button("Restore default icon", systemImage: "arrow.counterclockwise") { changeIcon(nil) }
+                    } else {
+                        Button("Remove icon", systemImage: "trash", role: .destructive) { changeIcon(nil) }
                     }
                 }
             }
@@ -65,7 +97,7 @@ struct PlatformIconEditor: View {
                 Text(importError).font(.footnote).foregroundStyle(Theme.negative)
             }
         }
-        .navigationTitle("Platform icon")
+        .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .onChange(of: photo) { _, selected in
             guard let selected else { return }
@@ -104,7 +136,7 @@ struct PlatformIconEditor: View {
             do {
                 let icon = try await prepare()
                 try Task.checkCancellation()
-                store.setPlatformIcon(icon, for: platform)
+                changeIcon(icon)
             } catch {
                 if !Task.isCancelled { importError = error.localizedDescription }
             }

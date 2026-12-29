@@ -3,6 +3,7 @@ import SwiftUI
 struct OverviewScreen: View {
     @EnvironmentObject private var store: PortfolioStore
     @State private var showMethods = false
+    @State private var allocationPage: AllocationPage? = .platforms
     @Binding var hidesFinancialValues: Bool
     var addFlow: () -> Void
     var addSnapshot: () -> Void
@@ -56,22 +57,8 @@ struct OverviewScreen: View {
                 }
             }
 
-            if !platforms.isEmpty {
-                VStack(alignment: .leading, spacing: 10) {
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 12) {
-                            platformHeading.fixedSize()
-                            Spacer(minLength: 0)
-                            snapshotButton.fixedSize()
-                        }
-                        VStack(alignment: .leading, spacing: 8) {
-                            platformHeading
-                            snapshotButton
-                        }
-                    }
-                    PlatformBalancesPanel(platforms: platforms, icons: portfolio.platformIcons ?? [:],
-                                          isHidden: hidesFinancialValues)
-                }
+            if let latest, !platforms.isEmpty {
+                allocationCards(platforms, snapshot: latest)
             }
 
             VStack(alignment: .leading, spacing: 10) {
@@ -193,8 +180,57 @@ struct OverviewScreen: View {
             .foregroundStyle(hidesFinancialValues ? Color.white : color)
     }
 
-    private var platformHeading: some View {
-        Text("Platform balances").font(.headline).accessibilityAddTraits(.isHeader)
+    private func allocationCards(_ platforms: [PlatformGain], snapshot: Snapshot) -> some View {
+        let page = allocationPage ?? .platforms
+        let heading = Text(page.rawValue).font(.headline).accessibilityAddTraits(.isHeader)
+        return VStack(alignment: .leading, spacing: 10) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) {
+                    heading.fixedSize()
+                    Spacer(minLength: 0)
+                    snapshotButton.fixedSize()
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    heading
+                    snapshotButton
+                }
+            }
+            Panel {
+                ScrollView(.horizontal) {
+                    HStack(alignment: .top, spacing: 0) {
+                        PlatformBalancesPanel(platforms: platforms, icons: portfolio.platformIcons ?? [:],
+                                              isHidden: hidesFinancialValues)
+                            .containerRelativeFrame(.horizontal).id(AllocationPage.platforms)
+                        AssetBalancesPanel(portfolio: portfolio, snapshot: snapshot, isHidden: hidesFinancialValues)
+                            .containerRelativeFrame(.horizontal).id(AllocationPage.assets)
+                    }
+                    .scrollTargetLayout()
+                }
+                .scrollIndicators(.hidden)
+                .scrollTargetBehavior(.paging)
+                .scrollPosition(id: $allocationPage)
+            }
+            HStack(spacing: 0) {
+                ForEach(AllocationPage.allCases, id: \.self) { choice in
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.24)) { allocationPage = choice }
+                    } label: {
+                        Circle()
+                            .fill(Theme.accent.opacity(choice == page ? 1 : 0.30))
+                            .frame(width: 7, height: 7)
+                            .frame(width: 28, height: 28)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(choice.rawValue)
+                    .accessibilityAddTraits(choice == page ? .isSelected : [])
+                }
+            }
+            .frame(maxWidth: .infinity)
+            if page == .platforms, !hidesFinancialValues, platforms.contains(where: { $0.gain == nil }) {
+                Text(missingGainMessage).font(.footnote).foregroundStyle(Theme.muted)
+            }
+        }
     }
 
     private var snapshotButton: some View {
@@ -241,6 +277,11 @@ struct OverviewScreen: View {
     }
 }
 
+private enum AllocationPage: String, CaseIterable {
+    case platforms = "Platform balances"
+    case assets = "Asset allocation"
+}
+
 private func signedGain(_ gain: Decimal, currency: Currency? = nil) -> String {
     (gain > 0 ? "+" : "") + (currency?.format(gain) ?? gain.formattedAmount)
 }
@@ -266,7 +307,6 @@ private struct ReturnBadge: View {
 }
 
 private struct PlatformBalancesPanel: View {
-    private typealias Entry = (offset: Int, element: PlatformGain)
     @ScaledMetric(relativeTo: .subheadline) private var iconSize: CGFloat = 64
 
     let platforms: [PlatformGain]
@@ -274,25 +314,17 @@ private struct PlatformBalancesPanel: View {
     let isHidden: Bool
 
     var body: some View {
-        let allocation = PlatformAllocation(platforms)
+        let allocation = AllocationShares(platforms.map(\.value))
         let entries = platforms.enumerated().sorted { first, second in
             if first.element.value != second.element.value { return first.element.value > second.element.value }
             return first.offset < second.offset
         }
         let showsIcons = platforms.contains { icons[$0.id] != nil }
-        Panel {
+        VStack(spacing: 0) {
             if let allocation {
-                Group {
-                    if allocation.hasNegativeBalances {
-                        Text("Shares include negative balances in the net total.")
-                            .font(.footnote).foregroundStyle(Theme.muted)
-                    } else {
-                        allocationBar(allocation, entries: entries)
-                    }
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 13)
-                Divider().padding(.horizontal, 16)
+                AllocationHeader(allocation: allocation, segments: entries.map { index, platform in
+                    AllocationHeader.Segment(id: platform.id, color: color(at: index), share: allocation.share(of: platform.value))
+                })
             }
 
             ForEach(entries, id: \.element.id) { index, platform in
@@ -302,50 +334,28 @@ private struct PlatformBalancesPanel: View {
                 }
             }
         }
-        if !isHidden && platforms.contains(where: { $0.gain == nil }) {
-            Text(missingGainMessage).font(.footnote).foregroundStyle(Theme.muted)
-        }
     }
 
-    private func allocationBar(_ allocation: PlatformAllocation, entries: [Entry]) -> some View {
-        GeometryReader { geometry in
-            HStack(spacing: 0) {
-                ForEach(entries, id: \.element.id) { index, platform in
-                    color(at: index)
-                        .frame(width: geometry.size.width * CGFloat(allocation.share(for: platform).double))
-                }
-            }
-            .clipShape(Capsule())
-        }
-        .frame(height: 12)
-        .accessibilityHidden(true)
-    }
-
-    private func balanceRow(_ platform: PlatformGain, index: Int, allocation: PlatformAllocation?, showsIcons: Bool) -> some View {
+    private func balanceRow(_ platform: PlatformGain, index: Int, allocation: AllocationShares?, showsIcons: Bool) -> some View {
         let balance = platform.value.formattedAmount
         let amount = platform.gain.map { signedGain($0) }
         let showsAllocationColor = allocation?.hasNegativeBalances == false
-        let dot = Circle().fill(color(at: index))
-            .frame(width: 8, height: 8)
-            .accessibilityHidden(true)
+        let dot = AllocationDot(color: color(at: index))
         let identity = HStack(spacing: showsIcons ? 12 : 8) {
             if let icon = icons[platform.id] {
                 PlatformAvatar(data: icon, size: iconSize, imageInset: 0)
                     .overlay(alignment: .bottomTrailing) {
-                        if showsAllocationColor { dot.padding(1) }
+                        if showsAllocationColor { dot }
                     }
             } else if showsAllocationColor {
-                dot.frame(width: showsIcons ? iconSize : 8, height: showsIcons ? iconSize : 8)
+                dot.frame(width: showsIcons ? iconSize : 16, height: showsIcons ? iconSize : 16)
             } else if showsIcons {
                 Color.clear.frame(width: iconSize, height: iconSize)
             }
             VStack(alignment: .leading, spacing: 3) {
                 Text(platform.platform).fontWeight(.semibold)
                 if let allocation {
-                    let share = allocation.share(for: platform).formatted(.percent.precision(.fractionLength(0...2)))
-                    FinancialText(value: share, label: "Allocation", isHidden: false)
-                        .font(.footnote.weight(.bold).monospacedDigit())
-                        .foregroundStyle(Theme.muted)
+                    AllocationShare(value: allocation.share(of: platform.value))
                 }
             }
         }
@@ -378,6 +388,136 @@ private struct PlatformBalancesPanel: View {
 
     private func color(at index: Int) -> Color {
         Theme.allocationColors[index % Theme.allocationColors.count]
+    }
+}
+
+private struct AssetBalancesPanel: View {
+    private struct Entry: Identifiable {
+        let type: AssetType
+        let value: Decimal
+        let color: Color
+        var id: String { type.id }
+    }
+
+    @ScaledMetric(relativeTo: .subheadline) private var iconSize: CGFloat = 64
+    let portfolio: Portfolio
+    let snapshot: Snapshot
+    let isHidden: Bool
+
+    var body: some View {
+        let entries = balances
+        let allocation = AllocationShares(entries.map(\.value))
+        VStack(spacing: 0) {
+            if let allocation {
+                AllocationHeader(allocation: allocation, segments: entries.map { asset in
+                    AllocationHeader.Segment(id: asset.id, color: asset.color, share: allocation.share(of: asset.value))
+                })
+            }
+            ForEach(entries) { asset in
+                assetRow(asset, allocation: allocation)
+                if asset.id != entries.last?.id { Divider().padding(.horizontal, 16) }
+            }
+        }
+    }
+
+    private var balances: [Entry] {
+        let values = snapshot.assetValues(in: portfolio.currency)
+        let types = portfolio.assetTypes
+        let known = Set(types.map(\.id))
+        let other = values.keys.filter { !known.contains($0) }.sorted().map { AssetType(id: $0, name: "Unknown asset") }
+        let colorOrder = [2, 1, 0, 4, 3, 5]
+        let colors = Theme.allocationColors
+        return (types + other).enumerated().compactMap { index, type in
+            let color = colors[colorOrder[index % colorOrder.count]]
+            return values[type.id].map { Entry(type: type, value: $0, color: color) }
+        }.sorted { $0.value > $1.value }
+    }
+
+    private func assetRow(_ asset: Entry, allocation: AllocationShares?) -> some View {
+        let identity = HStack(spacing: 12) {
+            AssetAvatar(type: asset.type, data: portfolio.assetIcon(for: asset.id), size: iconSize)
+                .overlay(alignment: .bottomTrailing) {
+                    if allocation?.hasNegativeBalances == false { AllocationDot(color: asset.color) }
+                }
+            VStack(alignment: .leading, spacing: 3) {
+                Text(asset.type.name).fontWeight(.semibold)
+                if let allocation { AllocationShare(value: allocation.share(of: asset.value)) }
+            }
+        }
+        let amount = FinancialText(value: asset.value.formattedAmount, label: "Balance", isHidden: isHidden)
+            .fontWeight(.semibold).monospacedDigit().multilineTextAlignment(.trailing)
+
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) {
+                identity.fixedSize(horizontal: true, vertical: false)
+                Spacer(minLength: 0)
+                amount.fixedSize(horizontal: true, vertical: false)
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                identity
+                amount.frame(maxWidth: .infinity, alignment: .trailing)
+            }
+        }
+        .font(.subheadline)
+        .padding(.horizontal, 16)
+        .padding(.vertical, iconSize / 8)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+private struct AllocationHeader: View {
+    struct Segment: Identifiable {
+        let id: String
+        let color: Color
+        let share: Decimal
+    }
+
+    let allocation: AllocationShares
+    let segments: [Segment]
+
+    var body: some View {
+        Group {
+            if allocation.hasNegativeBalances {
+                Text("Shares include negative balances in the net total.")
+                    .font(.footnote).foregroundStyle(Theme.muted)
+            } else {
+                GeometryReader { geometry in
+                    HStack(spacing: 0) {
+                        ForEach(segments) { segment in
+                            segment.color.frame(width: geometry.size.width * CGFloat(segment.share.double))
+                        }
+                    }
+                    .clipShape(Capsule())
+                }
+                .frame(height: 16)
+                .accessibilityHidden(true)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 13)
+        Divider().padding(.horizontal, 16)
+    }
+}
+
+private struct AllocationDot: View {
+    let color: Color
+
+    var body: some View {
+        Circle().fill(color)
+            .overlay { Circle().strokeBorder(Theme.glassSurface) }
+            .frame(width: 16, height: 16)
+            .accessibilityHidden(true)
+    }
+}
+
+private struct AllocationShare: View {
+    let value: Decimal
+
+    var body: some View {
+        FinancialText(value: value.formatted(.percent.precision(.fractionLength(0...2))),
+                      label: "Allocation", isHidden: false)
+            .font(.footnote.weight(.bold).monospacedDigit())
+            .foregroundStyle(Theme.muted)
     }
 }
 

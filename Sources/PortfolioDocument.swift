@@ -109,7 +109,7 @@ struct PortfolioDocument {
         do {
             let data = try Data(contentsOf: url)
             let portfolio = try JSONDecoder().decode(Portfolio.self, from: data)
-            guard portfolio.version == 1 else { throw PortfolioFileError.unsupported }
+            guard Portfolio.supportedVersions.contains(portfolio.version) else { throw PortfolioFileError.unsupported }
             return portfolio
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
             if coordinated, canCreate, try containsCloudEntry(in: url.deletingLastPathComponent(), named: url.lastPathComponent) {

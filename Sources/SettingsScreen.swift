@@ -37,6 +37,13 @@ struct SettingsScreen: View {
                     }
                     AddPlatformButton()
                 }
+                Section("Assets") {
+                    NavigationLink {
+                        AssetTypeScreen()
+                    } label: {
+                        Label("Manage asset types", systemImage: "chart.pie")
+                    }
+                }
                 resetSection
             }
             .navigationTitle("Settings")
@@ -109,7 +116,7 @@ struct SettingsScreen: View {
             .disabled(store.storageIssue != nil)
             if resetComplete { Label("Portfolio reset", systemImage: "checkmark.circle") }
         } footer: {
-            Text("Deletes transactions, snapshots, custom platforms, platform icons, and saved on-device copies. Separate exports and disconnected portfolios stay in Files.")
+            Text("Deletes transactions, snapshots, custom platforms, asset settings, icons, and saved on-device copies. Separate exports and disconnected portfolios stay in Files.")
         }
         .alert("Reset all portfolio data?", isPresented: $confirmReset) {
             TextField("Type RESET to confirm", text: $resetText).textInputAutocapitalization(.characters)

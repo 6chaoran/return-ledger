@@ -183,6 +183,10 @@ private struct PositionDraft: Identifiable {
     var amount = ""
     var secondSubtotal = ""
     var currency: Currency
+    var assetTypes = [AssetType.defaultID]
+    var assetInputs: [String: String] = [:]
+    var assetSelectionChanged: Date?
+    var showsAllocation = false
 
     var usesSubtotals: Bool { platform == "okx" }
 
@@ -196,6 +200,23 @@ private struct PositionDraft: Identifiable {
         guard let total = subtotals?.total, abs(total) <= maximumBalance else { return nil }
         return total
     }
+
+    func allocation(for total: Decimal) throws -> [AssetAmount] {
+        try AssetAmount.split(balance: total, types: assetTypes,
+                              entered: assetTypes.dropLast().map { assetInputs[$0].flatMap(balance) })
+    }
+
+    mutating func selectAsset(_ id: String, enabled: Bool) {
+        let old = assetTypes
+        if enabled {
+            if !assetTypes.contains(id) { assetTypes.append(id) }
+        } else {
+            assetTypes.removeAll { $0 == id }
+            if assetTypes.isEmpty { assetTypes = [AssetType.defaultID] }
+        }
+        if old != assetTypes { assetSelectionChanged = Date() }
+        showsAllocation = true
+    }
 }
 
 struct SnapshotEditor: View {
@@ -205,6 +226,7 @@ struct SnapshotEditor: View {
     @State private var date: Date
     @State private var positions: [PositionDraft]
     @State private var rates: EntryRates?
+    @State private var managingAssets = false
 
     let portfolio: Portfolio
     let existing: Snapshot?
@@ -218,16 +240,20 @@ struct SnapshotEditor: View {
         var rows: [PositionDraft] = previous?.positions.map { position in
             let platform = position.platform.platformKey
             let subtotals = platform == "okx" ? position.subtotals : nil
+            let types = existing == nil ? portfolio.assetDefaults(for: platform) : position.allocation.map(\.typeID)
+            let inputs = (position.assetAmounts ?? []).reduce(into: [String: String]()) { inputs, allocation in
+                inputs[allocation.typeID] = inputString(allocation.amount)
+            }
             return PositionDraft(id: position.id, platform: platform,
                                  amount: inputString(subtotals?.first ?? position.money.amount),
                                  secondSubtotal: subtotals.map { inputString($0.second) } ?? "",
-                                 currency: position.money.currency)
+                                 currency: position.money.currency, assetTypes: types, assetInputs: inputs)
         } ?? []
         if existing == nil {
             let used = Set(portfolio.flows.map { $0.platform.platformKey })
             let represented = Set(rows.map(\.platform))
             rows += portfolio.platforms.map(\.platformKey).filter { used.contains($0) && !represented.contains($0) }
-                .map { PositionDraft(platform: $0, currency: portfolio.currency) }
+                .map { PositionDraft(platform: $0, currency: portfolio.currency, assetTypes: portfolio.assetDefaults(for: $0)) }
         }
         _positions = State(initialValue: rows.isEmpty ? [PositionDraft(currency: portfolio.currency)] : rows)
         _rates = State(initialValue: existing.map { EntryRates(date: $0.date, rate: $0.rates) })
@@ -241,25 +267,9 @@ struct SnapshotEditor: View {
                 }
 
                 ForEach($positions) { $position in
-                    Section {
-                        PlatformPicker(selection: $position.platform)
-                        if position.usesSubtotals {
-                            TextField("Subtotal 1", text: $position.amount).keyboardType(.numbersAndPunctuation)
-                            TextField("Subtotal 2 (optional)", text: $position.secondSubtotal)
-                                .keyboardType(.numbersAndPunctuation)
-                            LabeledContent("Total", value: position.total.map(position.currency.format) ?? "—")
-                                .monospacedDigit()
-                        } else {
-                            TextField("Balance", text: $position.amount).keyboardType(.numbersAndPunctuation)
-                        }
-                        Picker("Currency", selection: $position.currency) { CurrencyChoices() }
-                        if positions.count > 1 {
-                            let id = position.id
-                            Button("Remove balance", role: .destructive) { positions.removeAll { $0.id == id } }
-                        }
-                    } header: {
-                        Text(store.data.platformName(for: position.platform) ?? "Platform balance")
-                    }
+                    let id = position.id
+                    SnapshotPositionSection(position: $position, manageAssets: { managingAssets = true },
+                                            remove: positions.count > 1 ? { positions.removeAll { $0.id == id } } : nil)
                 }
 
                 Section {
@@ -277,6 +287,7 @@ struct SnapshotEditor: View {
             .scrollDismissesKeyboard(.interactively)
             .navigationTitle(existing == nil ? "Take snapshot" : "Edit snapshot")
             .navigationBarTitleDisplayMode(.inline)
+            .navigationDestination(isPresented: $managingAssets) { AssetTypeScreen() }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) { Button("Save", action: save).bold() }
@@ -294,6 +305,7 @@ struct SnapshotEditor: View {
 
     private func save() {
         var values: [PlatformValue] = []
+        var editedDefaults: [String: (date: Date, types: [String])] = [:]
         for row in positions {
             guard let name = store.data.platformName(for: row.platform),
                   let amount = row.total else {
@@ -308,16 +320,145 @@ struct SnapshotEditor: View {
                 validation = "Combine balances for the same platform and currency into one row."
                 return
             }
-            values.append(PlatformValue(id: row.id, platform: name, money: Money(amount: amount, currency: row.currency),
-                                        subtotals: row.subtotals))
+            do {
+                let allocation = try row.allocation(for: amount)
+                values.append(PlatformValue(id: row.id, platform: name, money: Money(amount: amount, currency: row.currency),
+                                            subtotals: row.subtotals,
+                                            assetAmounts: row.assetTypes == [AssetType.defaultID] ? nil : allocation))
+            } catch {
+                validation = "\(name): \(error.localizedDescription)"
+                return
+            }
+            if let changed = row.assetSelectionChanged,
+               editedDefaults[row.platform].map({ $0.date <= changed }) ?? true {
+                editedDefaults[row.platform] = (changed, row.assetTypes)
+            }
         }
         guard let rates, rates.applies(to: date) else {
             validation = "Daily exchange rates are needed to save this entry."
             return
         }
         let snapshot = Snapshot(id: existing?.id ?? UUID(), date: date.ledgerMinute, positions: values, rates: rates.estimate.rates)
-        if store.save(snapshot, replacing: existing) { dismiss() }
+        if store.save(snapshot, replacing: existing, remembering: editedDefaults.mapValues(\.types)) { dismiss() }
     }
+}
+
+private struct SnapshotPositionSection: View {
+    @EnvironmentObject private var store: PortfolioStore
+    @Binding var position: PositionDraft
+    let manageAssets: () -> Void
+    let remove: (() -> Void)?
+
+    var body: some View {
+        Section {
+            PlatformPicker(selection: platformSelection)
+            if position.usesSubtotals {
+                TextField("Subtotal 1", text: $position.amount).keyboardType(.numbersAndPunctuation)
+                TextField("Subtotal 2 (optional)", text: $position.secondSubtotal).keyboardType(.numbersAndPunctuation)
+                HStack {
+                    LabeledContent("Total", value: position.total.map(position.currency.format) ?? "—")
+                        .monospacedDigit()
+                    assetMenu
+                }
+            } else {
+                HStack {
+                    TextField("Balance", text: $position.amount).keyboardType(.numbersAndPunctuation)
+                    assetMenu
+                }
+            }
+            Picker("Currency", selection: $position.currency) { CurrencyChoices() }
+            if position.showsAllocation || position.assetTypes != [AssetType.defaultID] {
+                allocationFields
+            }
+            if let remove { Button("Remove balance", role: .destructive, action: remove) }
+        } header: {
+            Text(store.data.platformName(for: position.platform) ?? "Platform balance")
+        }
+    }
+
+    private var platformSelection: Binding<String> {
+        Binding(get: { position.platform }, set: { platform in
+            guard position.platform != platform else { return }
+            position.platform = platform
+            position.assetTypes = store.data.assetDefaults(for: platform)
+            position.assetInputs = [:]
+            position.assetSelectionChanged = nil
+            position.showsAllocation = false
+        })
+    }
+
+    private var assetMenu: some View {
+        Menu {
+            ForEach(store.data.assetTypes.filter { !store.data.isAssetArchived($0.id) || position.assetTypes.contains($0.id) }) { asset in
+                Toggle(asset.name, isOn: Binding(
+                    get: { position.assetTypes.contains(asset.id) },
+                    set: { position.selectAsset(asset.id, enabled: $0) }
+                ))
+                .menuActionDismissBehavior(.disabled)
+            }
+            Divider()
+            Button("Manage asset types", systemImage: "gearshape", action: manageAssets)
+        } label: {
+            Image(systemName: "chart.pie")
+                .font(.body.weight(.semibold))
+                .frame(width: 32, height: 32)
+                .background(Theme.accent.opacity(0.12), in: Circle())
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel("Choose asset types")
+        .accessibilityValue(position.assetTypes.map(assetName).joined(separator: ", "))
+    }
+
+    @ViewBuilder
+    private var allocationFields: some View {
+        let result = position.total.map { total in Result { try position.allocation(for: total) } }
+        let auto = result.flatMap { try? $0.get().last }
+        VStack(alignment: .leading, spacing: 3) {
+            Text("Asset allocation").font(.subheadline.weight(.semibold)).accessibilityAddTraits(.isHeader)
+            if position.assetSelectionChanged == nil, position.assetTypes != [AssetType.defaultID],
+               position.assetTypes == store.data.assetDefaults(for: position.platform),
+               let name = store.data.platformName(for: position.platform) {
+                Text("Types remembered for \(name)").font(.caption).foregroundStyle(Theme.muted)
+            }
+        }
+        ForEach(Array(position.assetTypes.dropLast()), id: \.self) { id in
+            LabeledContent(assetName(id)) {
+                TextField("0.00", text: Binding(
+                    get: { position.assetInputs[id] ?? "" },
+                    set: { position.assetInputs[id] = $0 }
+                ))
+                .keyboardType(.numbersAndPunctuation)
+                .multilineTextAlignment(.trailing)
+                .monospacedDigit()
+                .accessibilityLabel("\(assetName(id)) amount")
+            }
+        }
+        if let last = position.assetTypes.last {
+            LabeledContent(assetName(last)) {
+                HStack(spacing: 7) {
+                    Text(auto?.amount.formattedAmount ?? "—").monospacedDigit()
+                    Text("Auto")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Theme.accent)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Theme.accent.opacity(0.12), in: Capsule())
+                }
+            }
+            .accessibilityHint("Fills the remaining balance")
+        }
+        if case .failure(let error)? = result, error as? AssetAmount.AllocationError == .exceedsBalance {
+            Text(error.localizedDescription).font(.footnote).foregroundStyle(Theme.negative)
+        }
+        if !position.usesSubtotals {
+            LabeledContent("Total", value: position.total.map(position.currency.format) ?? "—")
+                .fontWeight(.semibold).monospacedDigit()
+        }
+    }
+
+    private func assetName(_ id: String) -> String { store.data.assetType(for: id)?.name ?? "Asset type" }
 }
 
 private struct CurrencyChoices: View {

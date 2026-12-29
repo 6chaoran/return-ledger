@@ -82,6 +82,14 @@ struct PlatformValue: Codable, Identifiable, Equatable {
     var platform: String
     var money: Money
     var subtotals: Subtotals? = nil
+    var assetAmounts: [AssetAmount]? = nil
+
+    var allocation: [AssetAmount] {
+        guard let assetAmounts, !assetAmounts.isEmpty else {
+            return [AssetAmount(typeID: AssetType.defaultID, amount: money.amount)]
+        }
+        return assetAmounts
+    }
 }
 
 struct Snapshot: Codable, Identifiable, Equatable {
@@ -99,10 +107,19 @@ struct Snapshot: Codable, Identifiable, Equatable {
             values[position.platform.platformKey, default: 0] += position.money.value(in: currency, using: rates)
         }
     }
+
+    func assetValues(in currency: Currency) -> [String: Decimal] {
+        positions.reduce(into: [:]) { values, position in
+            for asset in position.allocation {
+                values[asset.typeID, default: 0] += rates.convert(asset.amount, from: position.money.currency, to: currency)
+            }
+        }
+    }
 }
 
 struct Portfolio: Codable, Equatable {
     static let startingPlatforms = ["Moomoo", "IBKR", "StashAway", "Endowus", "OKX"]
+    static let supportedVersions = 1...2
 
     var version = 1
     var flows: [CashFlow] = []
@@ -110,9 +127,19 @@ struct Portfolio: Codable, Equatable {
     var currency: Currency = .sgd
     private(set) var customPlatforms: [String]? = nil
     private(set) var platformIcons: [String: Data]? = nil
+    private(set) var customAssetTypes: [AssetType]? = nil
+    private(set) var archivedAssetTypes: Set<String>? = nil
+    private(set) var assetIcons: [String: Data]? = nil
+    private(set) var platformAssetTypes: [String: [String]]? = nil
+
+    private var hasAssetSettings: Bool {
+        !(customAssetTypes ?? []).isEmpty || !(archivedAssetTypes ?? []).isEmpty
+            || !(assetIcons ?? [:]).isEmpty || !(platformAssetTypes ?? [:]).isEmpty
+    }
 
     var hasRecords: Bool {
         !flows.isEmpty || !snapshots.isEmpty || !(customPlatforms ?? []).isEmpty || !(platformIcons ?? [:]).isEmpty
+            || hasAssetSettings
     }
 
     var platforms: [String] {
@@ -140,6 +167,58 @@ struct Portfolio: Codable, Equatable {
         var icons = platformIcons ?? [:]
         icons[platform.platformKey] = data
         platformIcons = icons.isEmpty ? nil : icons
+    }
+
+    var assetTypes: [AssetType] { AssetType.defaults + (customAssetTypes ?? []) }
+
+    func assetType(for id: String) -> AssetType? { assetTypes.first { $0.id == id } }
+
+    func isAssetArchived(_ id: String) -> Bool { archivedAssetTypes?.contains(id) == true }
+
+    func assetIcon(for id: String) -> Data? { assetIcons?[id] }
+
+    func assetDefaults(for platform: String) -> [String] {
+        let active = Set(assetTypes.filter { !isAssetArchived($0.id) }.map(\.id))
+        var seen: Set<String> = []
+        let types = (platformAssetTypes?[platform.platformKey] ?? []).filter {
+            active.contains($0) && seen.insert($0).inserted
+        }
+        return types.isEmpty ? [AssetType.defaultID] : types
+    }
+
+    mutating func saveAssetType(_ type: AssetType) {
+        var custom = customAssetTypes ?? []
+        if let index = custom.firstIndex(where: { $0.id == type.id }) { custom[index] = type }
+        else { custom.append(type) }
+        customAssetTypes = custom
+    }
+
+    mutating func archiveAssetType(_ id: String, archived: Bool) {
+        guard id != AssetType.defaultID else { return }
+        var types = archivedAssetTypes ?? []
+        if archived { types.insert(id) }
+        else { types.remove(id) }
+        archivedAssetTypes = types.isEmpty ? nil : types
+    }
+
+    mutating func setAssetIcon(_ icon: Data?, for id: String) {
+        var icons = assetIcons ?? [:]
+        icons[id] = icon
+        assetIcons = icons.isEmpty ? nil : icons
+    }
+
+    mutating func rememberAssetTypes(_ types: [String], for platform: String) {
+        var defaults = platformAssetTypes ?? [:]
+        defaults[platform.platformKey] = types == [AssetType.defaultID] ? nil : types
+        platformAssetTypes = defaults.isEmpty ? nil : defaults
+    }
+
+    mutating func upgradeForAssetsIfNeeded() {
+        if version == 1 && (hasAssetSettings || snapshots.contains(where: { snapshot in
+            snapshot.positions.contains { $0.assetAmounts != nil }
+        })) {
+            version = Self.supportedVersions.upperBound
+        }
     }
 
     var orderedSnapshots: [Snapshot] {
@@ -200,20 +279,18 @@ struct PlatformGain: Identifiable {
     var simpleReturn: Double? { cash.simpleReturn(at: value) }
 }
 
-struct PlatformAllocation {
+struct AllocationShares {
     let total: Decimal
     let hasNegativeBalances: Bool
 
-    init?(_ platforms: [PlatformGain]) {
-        let total = platforms.reduce(Decimal.zero) { $0 + $1.value }
+    init?(_ balances: [Decimal]) {
+        let total = balances.reduce(Decimal.zero, +)
         guard total > 0 else { return nil }
         self.total = total
-        hasNegativeBalances = platforms.contains { $0.value < 0 }
+        hasNegativeBalances = balances.contains { $0 < 0 }
     }
 
-    func share(for platform: PlatformGain) -> Decimal {
-        platform.value / total
-    }
+    func share(of balance: Decimal) -> Decimal { balance / total }
 }
 
 struct Performance {
