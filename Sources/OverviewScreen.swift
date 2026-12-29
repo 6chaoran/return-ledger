@@ -2,8 +2,9 @@ import SwiftUI
 
 struct OverviewScreen: View {
     @EnvironmentObject private var store: PortfolioStore
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showMethods = false
-    @State private var allocationPage: AllocationPage? = .platforms
+    @State private var allocationPage = AllocationPage.platforms
     @Binding var hidesFinancialValues: Bool
     var addFlow: () -> Void
     var addSnapshot: () -> Void
@@ -181,7 +182,7 @@ struct OverviewScreen: View {
     }
 
     private func allocationCards(_ platforms: [PlatformGain], snapshot: Snapshot) -> some View {
-        let page = allocationPage ?? .platforms
+        let page = allocationPage
         let heading = Text(page.rawValue).font(.headline).accessibilityAddTraits(.isHeader)
         return VStack(alignment: .leading, spacing: 10) {
             ViewThatFits(in: .horizontal) {
@@ -196,24 +197,26 @@ struct OverviewScreen: View {
                 }
             }
             Panel {
-                ScrollView(.horizontal) {
-                    HStack(alignment: .top, spacing: 0) {
-                        PlatformBalancesPanel(platforms: platforms, icons: portfolio.platformIcons ?? [:],
-                                              isHidden: hidesFinancialValues)
-                            .containerRelativeFrame(.horizontal).id(AllocationPage.platforms)
-                        AssetBalancesPanel(portfolio: portfolio, snapshot: snapshot, isHidden: hidesFinancialValues)
-                            .containerRelativeFrame(.horizontal).id(AllocationPage.assets)
-                    }
-                    .scrollTargetLayout()
+                ZStack(alignment: .top) {
+                    PlatformBalancesPanel(platforms: platforms, icons: portfolio.platformIcons ?? [:],
+                                          isHidden: hidesFinancialValues)
+                        .opacity(page == .platforms ? 1 : 0)
+                        .accessibilityHidden(page != .platforms)
+                    AssetBalancesPanel(portfolio: portfolio, snapshot: snapshot, isHidden: hidesFinancialValues)
+                        .opacity(page == .assets ? 1 : 0)
+                        .accessibilityHidden(page != .assets)
                 }
-                .scrollIndicators(.hidden)
-                .scrollTargetBehavior(.paging)
-                .scrollPosition(id: $allocationPage)
+                .contentShape(Rectangle())
+                .simultaneousGesture(DragGesture(minimumDistance: 20).onEnded { drag in
+                    let horizontal = drag.translation.width
+                    guard abs(horizontal) >= 40, abs(horizontal) > abs(drag.translation.height) else { return }
+                    selectAllocationPage(horizontal < 0 ? .assets : .platforms)
+                })
             }
             HStack(spacing: 0) {
                 ForEach(AllocationPage.allCases, id: \.self) { choice in
                     Button {
-                        withAnimation(.easeInOut(duration: 0.24)) { allocationPage = choice }
+                        selectAllocationPage(choice)
                     } label: {
                         Circle()
                             .fill(Theme.accent.opacity(choice == page ? 1 : 0.30))
@@ -231,6 +234,10 @@ struct OverviewScreen: View {
                 Text(missingGainMessage).font(.footnote).foregroundStyle(Theme.muted)
             }
         }
+    }
+
+    private func selectAllocationPage(_ page: AllocationPage) {
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { allocationPage = page }
     }
 
     private var snapshotButton: some View {
